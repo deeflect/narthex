@@ -1,0 +1,32 @@
+{
+  "name": "narthex",
+  "version": "0.1.0",
+  "description": "The front hall where agents get received: 126 KB zero-dep Rust/WASM Cloudflare Worker for Markdown negotiation, BM25 search, .well-known discovery, WebMCP, anti-spam IndexNow, and zero-cost AI telemetry.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/deeflect/narthex"
+  },
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "check": "tsc --noEmit",
+    "test": "npm run check && node --test test/*.test.mjs",
+    "verify:fleet": "node --experimental-strip-types scripts/verify-fleet.mjs",
+    "stats": "node scripts/stats.mjs",
+    "indexnow:dry-run": "node scripts/indexnow-dry-run.mjs"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "miniflare": "5.20261208.1",
+    "typescript": "~5.9.3",
+    "wrangler": "4.173.1"
+  },
+  "dependencies": {
+    "saxes": "6.0.0"
+  }
+}

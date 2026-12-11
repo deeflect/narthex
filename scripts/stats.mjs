@@ -1,0 +1,72 @@
+import { execFileSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+
+const { values } = parseArgs({ options: { days: { type: 'string', default: '7' } } });
+const days = Number(values.days);
+if (!/^\d+$/.test(values.days) || !Number.isSafeInteger(days) || days < 1)
+  throw Error('--days requires a positive integer');
+const period = `FROM agent_edge_events WHERE timestamp >= NOW() - INTERVAL '${days}' DAY`;
+const count = 'SUM(_sample_interval) AS events';
+const reports = [
+  [
+    'Events by host and kind',
+    'SELECT blob1 AS host, blob2 AS kind, ' +
+      count +
+      ' ' +
+      period +
+      ' GROUP BY host, kind ORDER BY events DESC',
+  ],
+  [
+    'Top AI bots and crawlers',
+    'SELECT blob3 AS actor, ' +
+      count +
+      ' ' +
+      period +
+      " AND blob2 = 'ai_crawler' GROUP BY actor ORDER BY events DESC",
+  ],
+  [
+    'Top search queries',
+    'SELECT blob5 AS query, ' +
+      count +
+      ' ' +
+      period +
+      " AND blob2 = 'search' GROUP BY query ORDER BY events DESC LIMIT 30",
+  ],
+  [
+    'AI engine referrals',
+    'SELECT blob3 AS engine, ' +
+      count +
+      ' ' +
+      period +
+      " AND blob2 = 'ai_referral' GROUP BY engine ORDER BY events DESC",
+  ],
+  [
+    'HTML to Markdown savings',
+    'SELECT SUM(_sample_interval * double1) AS html_bytes, SUM(_sample_interval * double2) AS markdown_bytes, SUM(_sample_interval * double3) AS markdown_body_tokens ' +
+      period +
+      " AND blob2 = 'markdown'",
+  ],
+];
+const cell = (value) =>
+  String(value ?? '')
+    .replaceAll('|', '\\|')
+    .replace(/[\r\n]/g, ' ');
+for (const [title, sql] of reports) {
+  const raw = execFileSync('cf', ['analytics-engine', 'sql', 'query', '--body', sql + ' FORMAT JSON'], {
+    encoding: 'utf8',
+  });
+  const result = JSON.parse(raw);
+  const rows = result.data;
+  const columns = result.meta.map((col) => col.name);
+  if (title === 'HTML to Markdown savings') {
+    columns.push('net_bytes_saved', 'est_tokens_saved');
+    for (const row of rows) {
+      row.net_bytes_saved = Number(row.html_bytes) - Number(row.markdown_bytes);
+      row.est_tokens_saved = Math.round(row.net_bytes_saved / 4);
+    }
+  }
+  console.log('\n## ' + title + ' (last ' + days + ' days)\n');
+  console.log('| ' + columns.join(' | ') + ' |');
+  console.log('| ' + columns.map(() => '---').join(' | ') + ' |');
+  for (const row of rows) console.log('| ' + columns.map((col) => cell(row[col])).join(' | ') + ' |');
+}

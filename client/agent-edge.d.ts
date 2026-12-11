@@ -1,0 +1,36 @@
+export declare function limitedBytes(res: Response, maxBytes?: number): Promise<Uint8Array<ArrayBuffer> | null>;
+export declare function limitedText(res: Response, maxBytes?: number): Promise<string | null>;
+export interface RequestMeta {
+    ua?: string | null;
+    referer?: string | null;
+    mdSuffix?: string;
+}
+export interface AgentEdgeBinding {
+    wellKnown(url: string, meta?: RequestMeta): Promise<Response | null>;
+    search(url: string, corpus: string | null, meta?: RequestMeta): Promise<Response>;
+    wrap(url: string, accept: string | null, method: string, response: Response, meta?: RequestMeta): Promise<Response>;
+    fallbackFor(url: string, accept: string | null): Promise<{
+        canonical?: string;
+        recover?: boolean;
+        auto?: boolean;
+    }>;
+    notFound(url: string, corpus: string | null, meta?: RequestMeta): Promise<Response | null>;
+    autoLlms(url: string, homeHtml: string, sitemapXml: string | null, meta?: RequestMeta): Promise<Response | null>;
+}
+interface SiteEnv {
+    AGENT_EDGE?: AgentEdgeBinding;
+    ASSETS?: {
+        fetch(request: Request): Promise<Response>;
+    };
+}
+type Handler = (request: Request) => Promise<Response>;
+export declare function requestMeta(req: Request): {
+    ua: string | null;
+    referer: string | null;
+};
+export declare function privateResponse(req: Request, res: Response): Response;
+export declare function recover404(request: Request, original: Response, edge: AgentEdgeBinding, next: Handler, corpus: () => Promise<string | null>, publicSource?: Handler): Promise<Response>;
+export declare function withAgentEdge(request: Request, env: SiteEnv, next: Handler, opts?: {
+    corpusPaths?: readonly string[];
+}): Promise<Response>;
+export {};

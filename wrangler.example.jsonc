@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "narthex",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true, "head_sampling_rate": 0.1 },
+  // Optional: zero-cost AI bot, search-query, and referral telemetry (10M writes/mo free)
+  // "analytics_engine_datasets": [
+  //   { "binding": "AGENT_TELEMETRY", "dataset": "narthex_events" }
+  // ],
+  // Optional: anti-spam daily IndexNow sitemap diff state
+  // "kv_namespaces": [
+  //   { "binding": "INDEXNOW_STATE", "id": "YOUR_KV_NAMESPACE_ID" }
+  // ],
+  // "triggers": { "crons": ["0 7 * * *"] },
+  // Attach proxied external origins or Cloudflare Pages sites via zone routes:
+  "routes": [
+    // { "pattern": "example.com/*", "zone_name": "example.com" }
+  ]
+}

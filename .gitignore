@@ -1,0 +1,8 @@
+node_modules/
+.local/
+.wrangler/
+.cloudflare/
+crates/html2md-wasm/target/
+wrangler.jsonc
+cloudflare.config.ts
+.DS_Store
