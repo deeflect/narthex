@@ -1,0 +1,99 @@
+export interface CatalogLink {
+  url: string;
+  type: string;
+  rel: 'item' | 'service-desc' | 'service-doc';
+}
+interface ServerCard {
+  serverInfo: { name: string; version: string };
+  description: string;
+  url: string;
+  transport: { type: string };
+  capabilities: { tools: true };
+  documentationUrl?: string;
+}
+export interface Skill {
+  name: string;
+  description: string;
+  instructions: string;
+}
+export interface Site {
+  host: string;
+  contentSignal: string;
+  markdown: boolean;
+  mdSuffix?: boolean;
+  autoLlmsTxt?: boolean;
+  entityGroup?: 'example';
+  indexNowKey?: string;
+  serveIndexNowKey?: boolean;
+  linkHeaders: boolean;
+  search: boolean;
+  sitemap: string | false;
+  llmsTxt: boolean;
+  llmsFullTxt?: string;
+  apiCatalog?: CatalogLink[];
+  openapi?: boolean;
+  mcp?: ServerCard;
+  skills?: Skill[];
+  ard?: boolean;
+  webMcp?: boolean;
+  oauthServer?: Record<string, unknown>;
+  oauthResource?: Record<string, unknown>;
+  extraRobotsLines?: string[];
+}
+
+export const geoTools: Record<string, string> = {};
+
+const overrides: Record<string, Partial<Site>> = {
+  'example.com': {
+    entityGroup: 'example',
+    indexNowKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+    ard: true,
+    apiCatalog: [
+      { url: 'https://example.com/docs', rel: 'service-doc', type: 'text/html' },
+      { url: 'https://example.com/.well-known/search?q={query}', rel: 'item', type: 'text/markdown' },
+    ],
+    skills: [
+      {
+        name: 'example-docs',
+        description: 'Search and read documentation on example.com.',
+        instructions:
+          'Read https://example.com/llms.txt or query https://example.com/.well-known/search?q={query}. Request any page with Accept: text/markdown.',
+      },
+    ],
+  },
+  'docs.example.com': {
+    entityGroup: 'example',
+    llmsFullTxt: '/llms-full.txt',
+  },
+  'minimal.example.com': {
+    autoLlmsTxt: true,
+    llmsTxt: false,
+    search: false,
+    webMcp: false,
+    sitemap: false,
+  },
+};
+
+export const hosts = Object.keys(overrides);
+
+const sites = new Map(
+  hosts.map((host) => [
+    host,
+    {
+      host,
+      contentSignal: 'ai-train=yes, search=yes, ai-input=yes',
+      markdown: true,
+      mdSuffix: true,
+      linkHeaders: true,
+      search: true,
+      webMcp: true,
+      llmsTxt: true,
+      sitemap: '/sitemap.xml',
+      ...overrides[host],
+    } satisfies Site,
+  ]),
+);
+
+export function siteFor(hostname: string): Site | undefined {
+  return sites.get(hostname.toLowerCase().replace(/^www\./, ''));
+}

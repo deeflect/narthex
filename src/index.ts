@@ -1,0 +1,538 @@
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { acceptsMarkdown } from './accept';
+import { Lru } from './cache';
+import { discover, links, searchMeta, searchPath, sha256 } from './discovery';
+import { siteFor, type Site } from './sites';
+import { convert, rank } from './wasm/engine';
+
+import { entityScript } from './entities';
+import { runIndexNow } from './indexnow';
+import { parseSitemap } from './sitemap';
+import { botFamily, emit, safeQuery, visit } from './telemetry';
+import {
+  type RequestMeta,
+  limitedBytes,
+  limitedText,
+  privateResponse,
+  recover404,
+  requestMeta,
+} from '../client/agent-edge.ts';
+
+export interface Env {
+  AGENT_TELEMETRY?: AnalyticsEngineDataset;
+  INDEXNOW_STATE: KVNamespace;
+}
+const markdownType = 'text/markdown; charset=utf-8';
+const twoMiB = 2 * 1024 * 1024;
+type Cached =
+  | {
+      kind: 'markdown';
+      body: string;
+      tokens: number;
+      htmlBytes: number;
+      outBytes: number;
+      reduction: number;
+      digest?: string;
+    }
+  | { kind: 'corpus' | 'auto_llms'; body: string }
+  | { kind: 'search'; body: string };
+const cache = new Lru<Cached>();
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function mime(res: Response) {
+  return res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+}
+function varied(headers: Headers) {
+  const fields = (headers.get('Vary') ?? '')
+    .toLowerCase()
+    .split(',')
+    .map((f) => f.trim());
+  if (!fields.includes('*') && !fields.includes('accept')) headers.append('Vary', 'Accept');
+}
+function changed(headers: Headers) {
+  for (const field of [
+    'Content-Length',
+    'Content-Encoding',
+    'Content-Range',
+    'Accept-Ranges',
+    'ETag',
+    'Last-Modified',
+    'Content-MD5',
+    'Digest',
+    'Content-Digest',
+    'Repr-Digest',
+  ])
+    headers.delete(field);
+}
+function shared(headers: Headers, allowRevalidate = false) {
+  const policy = headers.get('Cache-Control') ?? '';
+  const disallow = allowRevalidate
+    ? /(?:^|,)\s*(?:private|no-store)\b/i
+    : /(?:^|,)\s*(?:private|no-store|no-cache|must-revalidate|max-age\s*=\s*0|s-maxage\s*=\s*0)\b/i;
+  return (
+    !headers.has('Set-Cookie') &&
+    !disallow.test(policy) &&
+    !(headers.get('Vary') ?? '')
+      .split(',')
+      .some((v) => !['', 'accept', 'accept-encoding'].includes(v.trim().toLowerCase()))
+  );
+}
+async function corpusFor(site: Site, url: URL) {
+  const origin = 'https://' + url.hostname;
+  const key = 'corpus:' + origin;
+  const hit = cache.get(key);
+  if (hit?.kind === 'corpus') return hit.body;
+  for (const path of [site.llmsFullTxt ?? '/llms-full.txt', '/llms.txt']) {
+    try {
+      // Follow only known aliases of the same site. Never forward visitor credentials.
+      let target = new URL(path, origin);
+      for (let i = 0; i < 4; i++) {
+        const res = await fetch(target, { redirect: 'manual' });
+        if (res.status >= 300 && res.status < 400 && res.headers.has('Location')) {
+          target = new URL(res.headers.get('Location')!, target);
+          if (target.protocol !== 'https:' || target.port || siteFor(target.hostname) !== site) break;
+          continue;
+        }
+        if (!res.ok || !/^text\/(?:plain|markdown|x-markdown)$/.test(mime(res) ?? '')) break;
+        const body = await limitedText(res);
+        if (!body?.trim() || /^\s*(?:<!doctype\s+html|<html\b)/i.test(body)) break;
+        if (shared(res.headers)) cache.set(key, { kind: 'corpus', body }, body, 600_000);
+        return body;
+      }
+    } catch {
+      /* A missing or unreachable full corpus can fall back to the short one. */
+    }
+  }
+  return null;
+}
+function mdAlternatePath(pathname: string): string | null {
+  if (pathname === '/') return '/index.md';
+  const trimmed = pathname.replace(/\/+$/, '');
+  if (!trimmed || trimmed.endsWith('.md')) return null;
+  if (/\.[a-z0-9]{2,5}$/i.test(trimmed) && !/\.html?$/i.test(trimmed)) return null;
+  return trimmed.replace(/\.html?$/i, '') + '.md';
+}
+function derivedEtag(originEtag: string | null, variant: 'md' | 'html'): string | null {
+  if (!originEtag) return null;
+  const clean = originEtag
+    .trim()
+    .replace(/^W\//i, '')
+    .replace(/^"|"$/g, '')
+    .replace(/[^A-Za-z0-9._:-]/g, '');
+  return clean ? `W/"ae2-${variant}-${clean}"` : null;
+}
+function matchesIfNoneMatch(header: string | null | undefined, etag: string | null): boolean {
+  if (!header || !etag) return false;
+  const target = etag.replace(/^W\//i, '').trim();
+  for (const part of header.split(',')) {
+    const token = part.trim();
+    if (token === '*' || token.replace(/^W\//i, '').trim() === target) return true;
+  }
+  return false;
+}
+function htmlHeaders(res: Response, site: Site, pathname: string) {
+  const headers = new Headers(res.headers);
+  varied(headers);
+  headers.set('Content-Signal', site.contentSignal);
+  const existing = headers.get('Link') ?? '';
+  const allLinks = [...links(site)];
+  const alt = site.markdown && site.mdSuffix ? mdAlternatePath(pathname) : null;
+  if (alt) allLinks.push(`<${alt}>; rel="alternate"; type="text/markdown"`);
+  for (const entry of allLinks) if (!existing.includes(entry)) headers.append('Link', entry);
+  return headers;
+}
+function yamlString(value: string) {
+  return JSON.stringify(value).replace(
+    /[\u007f-\u009f\u2028\u2029]/g,
+    (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+  );
+}
+function xml(value: string) {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+}
+function decorate(res: Response, host: string, site: Site, pathname: string) {
+  const rw = new HTMLRewriter();
+  rw.on('script[data-agent-edge="entity"]', {
+    element(el) {
+      el.remove();
+    },
+  });
+  let insert = entityScript(site.entityGroup);
+  const alt = site.markdown && site.mdSuffix ? mdAlternatePath(pathname) : null;
+  if (alt) {
+    rw.on('head link[rel="alternate"][type="text/markdown"]', {
+      element(el) {
+        el.remove();
+      },
+    });
+    insert += '<link rel="alternate" type="text/markdown" href="' + xml(alt) + '">';
+  }
+  if (site.search)
+    for (const [name, value] of Object.entries(searchMeta(host))) {
+      rw.on('head meta[name="agent:' + name + '"]', {
+        element(el) {
+          el.remove();
+        },
+      });
+      insert += '<meta name="agent:' + name + '" content="' + xml(value) + '">';
+    }
+  if (site.webMcp) {
+    rw.on('head script[src="/.well-known/webmcp.js"]', {
+      element(el) {
+        el.remove();
+      },
+    });
+    insert += '<script src="/.well-known/webmcp.js" defer></script>';
+  }
+  let inserted = false;
+  return rw
+    .on('head', {
+      element(el) {
+        if (!inserted) el.append(insert, { html: true });
+        inserted = true;
+      },
+    })
+    .transform(res);
+}
+async function robots(res: Response, site: Site) {
+  const text = await limitedText(res.clone());
+  if (text === null) return res;
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  if (!lines.some((line) => /^\s*content-signal\s*:/i.test(line))) {
+    const rule = 'Content-Signal: ' + site.contentSignal;
+    const index = lines.findIndex((line) => /^\s*user-agent\s*:\s*\*\s*(?:#.*)?$/i.test(line));
+    if (index < 0) lines.push('', 'User-agent: *', rule);
+    else lines.splice(index + 1, 0, rule);
+  }
+  const directive = (line: string) =>
+    line.trim().replace(/^[^:]+:(?:[ \t]*)/, (key) => key.trim().toLowerCase().replace(/:.*$/, ':'));
+  for (const extra of site.extraRobotsLines ?? [])
+    if (!lines.some((l) => directive(l) === directive(extra))) lines.push(extra);
+  const result = lines.join(newline);
+  if (result === text) return res;
+  const headers = new Headers(res.headers);
+  changed(headers);
+  return new Response(result.endsWith(newline) ? result : result + newline, { headers });
+}
+
+export default class AgentEdge extends WorkerEntrypoint<Env> {
+  async wellKnown(reqUrl: string, meta: RequestMeta = {}): Promise<Response | null> {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (!site || !url.pathname.startsWith('/.well-known/')) return null;
+    const res = await discover(site, url.pathname);
+    if (res) {
+      const name = url.pathname.slice('/.well-known/'.length).split('/')[0];
+      const detail = name.startsWith('oauth-')
+        ? 'oauth'
+        : (
+            {
+              'api-catalog': 'api-catalog',
+              'openapi.json': 'api-catalog',
+              'ai-catalog.json': 'ard',
+              'webmcp.js': 'webmcp',
+              mcp: 'mcp',
+              'agent-skills': 'skills',
+            } as Record<string, string>
+          )[name];
+      if (detail) emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), detail);
+    }
+    return res;
+  }
+  async search(reqUrl: string, corpusText: string | null, meta: RequestMeta = {}): Promise<Response> {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (!site?.search || url.pathname !== searchPath) return new Response(null, { status: 404 });
+    const headers = { 'Accept-Query': 'q', 'Content-Type': markdownType };
+    const query = (url.searchParams.get('q') ?? '').trim();
+    if (!query)
+      return new Response('# Search results for: ""\n\nPass `?q=<query>` to search this site.', {
+        headers,
+      });
+    if (query.length > 2048)
+      return new Response('Query exceeds 2048 characters.', { status: 400, headers });
+    emit(this.env.AGENT_TELEMETRY, url, 'search', botFamily(meta.ua ?? ''), safeQuery(query));
+    // The body echoes the query verbatim, so the key must not fold case.
+    const searchKey = 'search:' + url.hostname.toLowerCase() + ':' + query;
+    const cached = cache.get(searchKey);
+    if (cached?.kind === 'search') return new Response(cached.body, { headers });
+    const corpus = corpusText ?? (await corpusFor(site, url));
+    if (corpus === null)
+      return new Response(rank('', query) + '\nThe site corpus is temporarily unavailable.', {
+        headers: { ...headers, 'Cache-Control': 'no-store' },
+      });
+    if (corpus.length > twoMiB || encoder.encode(corpus).length > twoMiB)
+      return new Response('Search corpus exceeds 2 MiB.', { status: 413, headers });
+    const body = rank(corpus, query);
+    // An empty corpus is usually a transient fetch failure; do not pin "no results" for 5 minutes.
+    if (corpus.trim()) cache.set(searchKey, { kind: 'search', body }, body, 300_000);
+    return new Response(body, { headers });
+  }
+  async wrap(
+    reqUrl: string,
+    acceptHeader: string | null,
+    method: string,
+    res: Response,
+    meta: RequestMeta = {},
+  ): Promise<Response> {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (!site || res.status !== 200 || !['GET', 'HEAD'].includes(method)) return res;
+    const type = mime(res);
+    if (type === 'text/html' || url.pathname === '/robots.txt')
+      visit(this.env.AGENT_TELEMETRY, url, meta, type === 'text/html');
+    const immutable = /(?:^|,)\s*no-transform\s*(?:,|$)/i.test(res.headers.get('Cache-Control') ?? '');
+    if (url.pathname === '/robots.txt' && type === 'text/plain' && method === 'GET' && !immutable)
+      return robots(res, site);
+    if (type !== 'text/html') return res;
+    const headers = htmlHeaders(res, site, url.pathname);
+    const originEtag = res.headers.get('ETag');
+    const originLastModified = res.headers.get('Last-Modified');
+    if (!immutable && method === 'GET' && site.markdown && acceptsMarkdown(acceptHeader)) {
+      url.hash = '';
+      const etag = originEtag;
+      const mdEtag = derivedEtag(etag, 'md');
+      const cacheable = shared(headers, Boolean(etag));
+      if (cacheable && matchesIfNoneMatch(meta.ifNoneMatch, mdEtag)) {
+        changed(headers);
+        headers.set('ETag', mdEtag!);
+        headers.set('Cache-Control', 'public, max-age=300');
+        headers.set('X-Agent-Edge', '1');
+        if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
+        void res.body?.cancel().catch(() => {});
+        return new Response(null, { status: 304, headers });
+      }
+      const key = url.href + '::' + (etag || res.headers.get('Content-Length') || 'no-etag');
+      const hit = cacheable ? cache.get(key) : undefined;
+      let page = hit?.kind === 'markdown' && etag ? hit : undefined;
+      if (!page) {
+        const bytes = await limitedBytes(res.clone());
+        if (bytes === null) return new Response(res.body, { headers });
+        const digest = cacheable && !etag ? await sha256(bytes) : undefined;
+        if (cacheable && digest && hit?.kind === 'markdown' && hit.digest === digest) page = hit;
+        else {
+          const converted = convert(decoder.decode(bytes), url.href);
+          if (converted.limited) return new Response(res.body, { headers });
+          const meta = {
+            title: converted.title,
+            description: converted.description,
+            image: converted.image,
+            url: converted.canonical || url.href,
+          };
+          const front = Object.entries(meta).map(([k, v]) => k + ': ' + yamlString(v));
+          if (site.search)
+            front.push(
+              'agent:',
+              ...Object.entries(searchMeta(url.hostname)).map(
+                ([k, v]) => '  ' + k + ': ' + yamlString(v),
+              ),
+            );
+          const body = '---\n' + front.join('\n') + '\n---\n\n' + converted.markdown + '\n';
+          const htmlBytes = bytes.byteLength,
+            outBytes = encoder.encode(body).length;
+          const reduction = htmlBytes
+            ? Math.max(0, Math.min(99, Math.round(100 * (1 - outBytes / htmlBytes))))
+            : 0;
+          page = {
+            kind: 'markdown',
+            body,
+            tokens: converted.tokens,
+            htmlBytes,
+            outBytes,
+            reduction,
+            digest,
+          };
+          if (cacheable) cache.set(key, page, body, 300_000);
+        }
+      }
+      changed(headers);
+      if (mdEtag) headers.set('ETag', mdEtag);
+      if (originLastModified) headers.set('Last-Modified', originLastModified);
+      if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
+      headers.set('Content-Type', markdownType);
+      headers.set('Cache-Control', cacheable ? 'public, max-age=300' : 'private, no-store');
+      headers.set('X-Agent-Edge', '1');
+      headers.set('X-Markdown-Reduction', page.reduction + '%');
+      const numbers = [page.htmlBytes, page.outBytes, page.tokens, page.reduction];
+      const actor = botFamily(meta.ua ?? '');
+      const detail = page === hit ? 'hit' : 'miss';
+      emit(this.env.AGENT_TELEMETRY, url, 'markdown', actor, detail, numbers);
+      if (meta.mdSuffix) {
+        const requested = new URL(url);
+        requested.pathname = meta.mdSuffix;
+        emit(this.env.AGENT_TELEMETRY, requested, 'md_suffix', actor, detail, numbers);
+      }
+      headers.set('x-markdown-tokens', String(page.tokens));
+      void res.body?.cancel().catch(() => {});
+      return new Response(page.body, { headers });
+    }
+    if (
+      !immutable &&
+      method === 'GET' &&
+      (site.search || site.webMcp || site.entityGroup || (site.markdown && site.mdSuffix))
+    ) {
+      const htmlEtag = derivedEtag(originEtag, 'html');
+      if (shared(headers, Boolean(originEtag)) && matchesIfNoneMatch(meta.ifNoneMatch, htmlEtag)) {
+        changed(headers);
+        headers.set('ETag', htmlEtag!);
+        if (originLastModified) headers.set('Last-Modified', originLastModified);
+        void res.body?.cancel().catch(() => {});
+        return new Response(null, { status: 304, headers });
+      }
+      changed(headers);
+      if (originLastModified) headers.set('Last-Modified', originLastModified);
+      const decorated = decorate(new Response(res.body, { headers }), url.hostname, site, url.pathname);
+      if (!htmlEtag) return decorated;
+      const outHeaders = new Headers(decorated.headers);
+      outHeaders.set('ETag', htmlEtag);
+      return new Response(decorated.body, {
+        status: decorated.status,
+        statusText: decorated.statusText,
+        headers: outHeaders,
+      });
+    }
+    return new Response(method === 'HEAD' ? null : res.body, { headers });
+  }
+  async scheduled() {
+    const reports = await runIndexNow(this.env);
+    for (const { host, status, submitted } of reports)
+      console.log('IndexNow', host, status, submitted ?? 0);
+  }
+
+  async fallbackFor(reqUrl: string, accept: string | null) {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (!site) return {};
+    if (site.autoLlmsTxt && url.pathname === '/llms.txt') return { auto: true };
+    const suffix =
+      site.markdown &&
+      site.mdSuffix !== false &&
+      url.pathname.endsWith('.md') &&
+      url.pathname !== '/auth.md' &&
+      !url.pathname.startsWith('/.well-known/');
+    const recover = site.search && (suffix || acceptsMarkdown(accept));
+    if (!suffix) return { recover };
+    url.pathname = url.pathname.replace(/\/index\.md$/, '/').replace(/\.md$/, '');
+    return { canonical: url.href, recover };
+  }
+
+  async notFound(reqUrl: string, corpusText: string | null, meta: RequestMeta = {}) {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (!site?.search) return null;
+    let slug = url.pathname;
+    try {
+      slug = decodeURIComponent(slug);
+    } catch {
+      /* Use the encoded slug. */
+    }
+    const query = slug
+      .replace(/\.(?:md|html?)$/i, '')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+      .slice(0, 2048);
+    const corpus = corpusText ?? (await corpusFor(site, url));
+    const ranked =
+      corpus && corpus.length <= twoMiB && encoder.encode(corpus).length <= twoMiB
+        ? rank(corpus, query, 5)
+            .split('\n')
+            .filter((line) => line.startsWith('- ['))
+            .join('\n')
+        : '';
+    // The path is attacker-controlled: keep Markdown metacharacters inert in the heading.
+    const shown = url.pathname.replace(
+      /[[\]()*_<>!\\]/g,
+      (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase(),
+    );
+    const body =
+      '# Page not found: ' +
+      shown +
+      '\n\nClosest matching pages on ' +
+      url.hostname +
+      ':\n\n' +
+      (ranked || 'No matching pages found.') +
+      '\n';
+    emit(this.env.AGENT_TELEMETRY, url, 'not_found_recovery', botFamily(meta.ua ?? ''));
+    return new Response(body, {
+      status: 404,
+      headers: {
+        'Content-Type': markdownType,
+        Vary: 'Accept',
+        'X-Agent-Edge': '1',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  async autoLlms(reqUrl: string, homeHtml: string, sitemapXml: string | null, meta: RequestMeta = {}) {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (url.pathname !== '/llms.txt' || !site?.autoLlmsTxt) return null;
+    const key = 'auto_llms:' + url.hostname;
+    const hit = cache.get(key);
+    let body = hit?.kind === 'auto_llms' ? hit.body : '';
+    if (!body) {
+      if (!homeHtml || homeHtml.length > twoMiB || encoder.encode(homeHtml).length > twoMiB) return null;
+      const page = convert(homeHtml, url.origin + '/');
+      const clean = (text: string) => text.replace(/\s+/g, ' ').trim();
+      body = '# ' + (clean(page.title) || url.hostname) + '\n\n';
+      if (page.description) body += '> ' + clean(page.description) + '\n\n';
+      const paths = new Set([url.origin + '/']);
+      if (sitemapXml && sitemapXml.length <= twoMiB) {
+        try {
+          const parsed = parseSitemap(sitemapXml, site.host, 50);
+          if (!parsed.index) for (const href of parsed.entries.keys()) paths.add(href);
+        } catch {
+          /* A missing or invalid sitemap still leaves the homepage. */
+        }
+      }
+      body += '## Pages\n\n';
+      for (const href of paths) {
+        const label = new URL(href).pathname.replace(/^\/|\/$/g, '').replace(/[-_/]/g, ' ') || 'Home';
+        body +=
+          '- [' +
+          label.replace(/[[\]\\]/g, '\\$&') +
+          '](' +
+          href.replace(/\(/g, '%28').replace(/\)/g, '%29') +
+          ')\n';
+      }
+      cache.set(key, { kind: 'auto_llms', body }, body, 1_800_000);
+    }
+    emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), 'auto_llms');
+    return new Response(body, {
+      headers: { 'Content-Type': markdownType, 'Cache-Control': 'public, max-age=1800' },
+    });
+  }
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url),
+      site = siteFor(url.hostname);
+    if (!site) return fetch(request);
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (site.serveIndexNowKey && url.pathname === '/' + site.indexNowKey + '.txt')
+        return new Response(request.method === 'HEAD' ? null : site.indexNowKey, {
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      const known = await this.wellKnown(request.url, requestMeta(request));
+      if (known) return request.method === 'HEAD' ? new Response(null, known) : known;
+      if (request.method === 'GET' && url.pathname === searchPath && site.search)
+        return this.search(request.url, null, requestMeta(request));
+    }
+    const accept = request.headers.get('Accept');
+    let upstreamReq = request;
+    if (acceptsMarkdown(accept)) {
+      const headers = new Headers(request.headers);
+      headers.set('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8');
+      upstreamReq = new Request(request, { headers });
+    }
+    const origin = await fetch(upstreamReq);
+    if (request.method === 'GET' && origin.status === 404)
+      return recover404(request, origin, this, fetch, () => corpusFor(site, url));
+    const res =
+      origin.status === 200 && mime(origin) === 'text/html' && ['GET', 'HEAD'].includes(request.method)
+        ? privateResponse(request, origin)
+        : origin;
+    return this.wrap(request.url, accept, request.method, res, requestMeta(request));
+  }
+}
