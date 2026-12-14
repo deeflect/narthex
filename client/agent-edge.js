@@ -110,11 +110,19 @@ export async function recover404(request, original, edge, next, corpus, publicSo
         return (await edge.notFound(url.href, await corpus(), meta)) ?? res;
     return res;
 }
+export function headOnly(res) {
+    void res.body?.cancel().catch(() => { });
+    return new Response(null, res);
+}
 export async function withAgentEdge(request, env, next, opts = {}) {
     const edge = env.AGENT_EDGE;
     if (!edge || !['GET', 'HEAD'].includes(request.method))
         return next(request);
     const url = new URL(request.url);
+    if (request.method === 'HEAD' && (url.pathname.endsWith('.md') || url.pathname === '/.well-known/search' || url.pathname === '/llms.txt')) {
+        const get = new Request(request, { method: 'GET' });
+        return headOnly(await withAgentEdge(get, env, next, opts));
+    }
     const meta = requestMeta(request);
     const corpus = async () => {
         const handler = env.ASSETS ? env.ASSETS.fetch.bind(env.ASSETS) : next;

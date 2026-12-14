@@ -1,4 +1,4 @@
-// Example public registry — copy to src/sites.ts and customize per domain.
+// Add selected entries to overrides in src/sites.ts.
 // Only enable capabilities a domain genuinely provides.
 import type { Site } from './sites';
 

@@ -13,16 +13,50 @@ fn link(s: &str) -> Option<(&str, &str, &str)> {
     let (url, desc) = rest.split_once(')')?;
     Some((title, url, desc.trim_start_matches([' ', ':', '-'])))
 }
+fn labelled_link(s: &str) -> Option<(&str, &str, &str)> {
+    let (title, url) = s.split_once(": ")?;
+    if title.is_empty()
+        || title == "URL"
+        || !url.starts_with("https://")
+        || url.contains(char::is_whitespace)
+    {
+        return None;
+    }
+    Some((title, url, ""))
+}
+
 fn entries(corpus: &str) -> Option<Vec<Entry>> {
     let mut results = Vec::new();
     let mut current = Entry::default();
+    let mut section = 0;
+    let mut source = None;
     for line in corpus.lines().map(str::trim) {
         let head = line.trim_start_matches('#');
         let bullet = line
             .strip_prefix("- ")
             .or_else(|| line.strip_prefix("* "))
-            .and_then(link);
+            .and_then(|s| link(s).or_else(|| labelled_link(s)));
         let heading = head.len() < line.len() && head.starts_with(' ');
+        // A page in a concatenated documentation export can span many subheadings.
+        if heading {
+            section = line.len() - head.len();
+            if source.is_some_and(|(level, _)| section <= level) {
+                source = None;
+            }
+        }
+        if let Some(url) = line
+            .strip_prefix("- URL: ")
+            .or_else(|| line.strip_prefix("Source: "))
+            .filter(|s| {
+                s.starts_with("https://") && s.len() <= 512 && !s.contains(char::is_whitespace)
+            })
+        {
+            if section > 0 && current.url.is_empty() {
+                current.url = url.into();
+                source = Some((section, url));
+                continue;
+            }
+        }
         if heading || bullet.is_some() {
             if !current.title.is_empty() || !current.body.is_empty() {
                 if results.len() >= 16384 {
@@ -30,10 +64,11 @@ fn entries(corpus: &str) -> Option<Vec<Entry>> {
                 }
                 results.push(std::mem::take(&mut current));
             }
-            let (title, url, desc) =
-                bullet
-                    .or_else(|| link(head.trim()))
-                    .unwrap_or((head.trim(), "", ""));
+            let (title, url, desc) = bullet.or_else(|| link(head.trim())).unwrap_or((
+                head.trim(),
+                source.map_or("", |(_, url)| url),
+                "",
+            ));
             current = Entry {
                 title: title.into(),
                 url: url.into(),

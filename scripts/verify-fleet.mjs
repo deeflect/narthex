@@ -85,10 +85,12 @@ async function botHtmlCheck(origin) {
 async function row(host) {
   const origin = 'https://' + host,
     site = siteFor(host);
-  const [md, html, search, wk, botHtml, level] = await Promise.all([
+  const [md, html, twin, head, search, wk, botHtml, level] = await Promise.all([
     probe(origin, { headers: { Accept: 'text/markdown' } }),
     probe(origin, { headers: { Accept: 'text/html' } }),
-    probe(origin + '/.well-known/search'),
+    probe(origin + '/index.md'),
+    probe(origin + '/index.md', { method: 'HEAD' }),
+    site?.search === false ? null : probe(origin + '/.well-known/search'),
     wellKnown(origin, site),
     botHtmlCheck(origin),
     values.scan ? scan(origin) : '—',
@@ -101,24 +103,27 @@ async function row(host) {
     search.headers.get('Accept-Query') === 'q' &&
     search.headers.get('Content-Type')?.startsWith('text/markdown') &&
     (await search.text()).startsWith('# Search results for:');
+  const markdown = (res) => res?.status === 200 && res.headers.get('Content-Type')?.startsWith('text/markdown');
+  const twinOk = markdown(twin) && markdown(head) && /\bnoindex\b/i.test(twin.headers.get('X-Robots-Tag') ?? '');
   const cells = [
     host,
-    yes(md?.ok && md.headers.get('Content-Type')?.startsWith('text/markdown')),
+    yes(markdown(md)),
+    site?.mdSuffix === false ? 'off' : yes(twinOk),
     tokenCount && /^\d+$/.test(tokenCount) ? tokenCount : '—',
     yes(headers?.has('Content-Signal')),
     yes(headers?.has('Link')),
-    yes(searchOk),
+    site?.search === false ? 'off' : yes(searchOk),
     wk,
     botHtml,
     level,
   ];
   await Promise.all(
-    [md, html, search].map((res) => (res?.body && !res.bodyUsed ? res.body.cancel() : null)),
+    [md, html, twin, head, search].map((res) => (res?.body && !res.bodyUsed ? res.body.cancel() : null)),
   );
   return '| ' + cells.join(' | ') + ' |';
 }
 console.log(
-  '| domain | md | tokens | cs | link | search | wellKnown | botHtml | scanner |\n|---|---|---:|---|---|---|---|---|---|',
+  '| domain | md | index.md GET/HEAD + noindex | tokens | cs | link | search | wellKnown | botHtml | scanner |\n|---|---|---|---:|---|---|---|---|---|---|',
 );
 for (let i = 0; i < domains.length; i += 4) {
   const rows = await Promise.all(domains.slice(i, i + 4).map(row));

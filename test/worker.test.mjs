@@ -124,12 +124,14 @@ test('returns 304 Not Modified on matching derived weak ETag', async () => {
     meta: { ifNoneMatch: etag },
   });
   assert.equal(second.status, 304);
+  assert.match(second.headers.get('Content-Type'), /^text\/markdown/);
 });
 
 test('serves BM25 search over site corpus and 404 recovery suggestions', async () => {
   const corpus = '- [Quick start](/docs): Deploy Narthex with cf deploy\n- [Compare](/compare): Cost comparison';
   const search = await rpc({ op: 'search', url: base + '/.well-known/search?q=deploy', corpus });
   assert.equal(search.status, 200);
+  assert.equal(search.headers.get('X-Robots-Tag'), 'noindex');
   assert.match(await search.text(), /Quick start/);
 
   const nf = await rpc({ op: 'notFound', url: base + '/deploi', corpus });
@@ -164,4 +166,14 @@ test('synthesizes /llms.txt for autoLlmsTxt hosts when origin returns 404', asyn
 test('withAgentEdge helper passes through when AGENT_EDGE is absent', async () => {
   const res = await withAgentEdge(new Request(base + '/'), {}, async () => new Response('ok'));
   assert.equal(await res.text(), 'ok');
+});
+
+test('honors the preferred representation, origin revalidation and Markdown HEAD', async () => {
+  const html = await wrap({ accept: 'text/html, text/markdown;q=0.1' });
+  assert.match(html.headers.get('Content-Type'), /^text\/html/);
+  const headers = { 'Content-Type': 'text/html', ETag: '"rev1"', 'Cache-Control': 'max-age=0, must-revalidate' };
+  const res = await wrap({ method: 'HEAD', headers });
+  assert.match(res.headers.get('Content-Type'), /^text\/markdown/);
+  assert.equal(res.headers.get('Cache-Control'), headers['Cache-Control']);
+  assert.equal(await res.text(), '');
 });

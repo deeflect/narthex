@@ -3,6 +3,7 @@ export declare function limitedText(res: Response, maxBytes?: number): Promise<s
 export interface RequestMeta {
     ua?: string | null;
     referer?: string | null;
+    ifNoneMatch?: string | null;
     mdSuffix?: string;
 }
 export interface AgentEdgeBinding {
@@ -27,9 +28,11 @@ type Handler = (request: Request) => Promise<Response>;
 export declare function requestMeta(req: Request): {
     ua: string | null;
     referer: string | null;
+    ifNoneMatch: string | null;
 };
 export declare function privateResponse(req: Request, res: Response): Response;
 export declare function recover404(request: Request, original: Response, edge: AgentEdgeBinding, next: Handler, corpus: () => Promise<string | null>, publicSource?: Handler): Promise<Response>;
+export declare function headOnly(res: Response): Response;
 export declare function withAgentEdge(request: Request, env: SiteEnv, next: Handler, opts?: {
     corpusPaths?: readonly string[];
 }): Promise<Response>;

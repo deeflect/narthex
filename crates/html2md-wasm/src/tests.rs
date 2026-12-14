@@ -180,3 +180,16 @@ fn adversarial_nesting_and_node_floods_stay_bounded() {
     let s = md("<a href=' java&#9;script:alert(1)'>x</a><a href='&#106;avascript:1'>y</a><img src='data:text/html,x' alt='z'>");
     assert!(!s.contains("script:") && !s.contains("data:"), "{s}");
 }
+
+#[test]
+fn search_inherits_source_only_within_page() {
+    let corpus = "# Pears\nSource: https://example.com/pears\n## Grow\nOrchard\n# Unrelated\nOther";
+    assert!(search(corpus, "Orchard", 1).contains("[Grow](https://example.com/pears)"));
+    assert!(!search(corpus, "Other", 1).contains("/pears"));
+}
+
+#[test]
+fn search_links_tool_directory_entries() {
+    let corpus = "### Tools\n- robots.txt: https://example.com/tools/robots-txt/\n- AI: https://example.com/tools/ai/";
+    assert!(search(corpus, "robots", 1).contains("[robots.txt](https://example.com/tools/robots-txt/)"));
+}

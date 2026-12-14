@@ -21,6 +21,8 @@ export interface Site {
   contentSignal: string;
   markdown: boolean;
   mdSuffix?: boolean;
+  mdDirectoryIndex?: boolean;
+  publicOnly?: boolean;
   autoLlmsTxt?: boolean;
   entityGroup?: 'example';
   indexNowKey?: string;

@@ -17,22 +17,32 @@ function split(value: string, separator: string): string[] {
 }
 const token = /^[!#$%&'*+\-.^_\x60|~0-9A-Za-z]+$/;
 const quotedValue = /^"(?:[\t !#-\[\]-~\x80-\xff]|\\[\t !-~\x80-\xff])*"$/;
+function quality(params: string[]): number | undefined {
+  let weight: number | undefined;
+  for (const param of params) {
+    if (!param.trim()) continue;
+    const match = /^([^\s=]+)=(.+)$/.exec(param.trim());
+    if (!match || !token.test(match[1])) return undefined;
+    const [, name, val] = match;
+    if (name.toLowerCase() === 'q') {
+      if (weight !== undefined || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val)) return undefined;
+      weight = Number(val);
+    } else if (!token.test(val) && !quotedValue.test(val)) return undefined;
+  }
+  return weight ?? 1;
+}
+
 export function acceptsMarkdown(value: string | null): boolean {
   if (!value) return false;
-  return split(value, ',').some((range) => {
-    const [type, ...params] = split(range, ';');
-    if (type?.trim().toLowerCase() !== 'text/markdown') return false;
-    let weight: number | undefined;
-    for (const param of params) {
-      if (!param.trim()) continue;
-      const match = /^([^\s=]+)=(.+)$/.exec(param.trim());
-      if (!match || !token.test(match[1])) return false;
-      const [, name, val] = match;
-      if (name.toLowerCase() === 'q') {
-        if (weight !== undefined || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val)) return false;
-        weight = Number(val);
-      } else if (!token.test(val) && !quotedValue.test(val)) return false;
-    }
-    return (weight ?? 1) > 0;
-  });
+  const weights = new Map<string, number>();
+  for (const range of split(value, ',')) {
+    const [media, ...params] = split(range, ';');
+    const type = media?.trim().toLowerCase();
+    if (!['text/markdown', 'text/html', 'text/*', '*/*'].includes(type)) continue;
+    const q = quality(params);
+    if (q !== undefined) weights.set(type, Math.max(weights.get(type) ?? 0, q));
+  }
+  const markdown = weights.get('text/markdown') ?? 0;
+  const html = weights.get('text/html') ?? weights.get('text/*') ?? weights.get('*/*') ?? 0;
+  return markdown > 0 && markdown >= html;
 }
