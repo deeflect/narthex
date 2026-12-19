@@ -76,8 +76,8 @@ async function botHtmlCheck(origin) {
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  // Bounded attribute windows keep this linear: unbounded [^>]+ backtracks quadratically on `<div ` floods.
-  const emptyRoot = /<div\s[^>]{0,500}?\bid=["'](?:root|app|__next)["'][^>]{0,500}>\s*<\/div>/i.test(html);
+  // Bounded non-tag attribute windows keep this strictly linear on unterminated `<div ` floods.
+  const emptyRoot = /<div\s[^<>]{0,500}?\bid=["'](?:root|app|__next)["'][^<>]{0,500}>\s*<\/div>/i.test(html);
   if (visible.length < 150 || (emptyRoot && visible.length < 300))
     return 'EMPTY(' + visible.length + ')';
   return 'ok(' + visible.length + ')';

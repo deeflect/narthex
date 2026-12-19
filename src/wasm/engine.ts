@@ -10,8 +10,8 @@ interface Abi {
 const wasm = new WebAssembly.Instance(module).exports as unknown as Abi;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-function run(a: string, b: string, limit?: number): string {
-  const first = encoder.encode(a),
+function run(a: string | Uint8Array, b: string, limit?: number): string {
+  const first = typeof a === 'string' ? encoder.encode(a) : a,
     second = encoder.encode(b);
   const x = wasm.alloc(first.length),
     y = wasm.alloc(second.length);
@@ -43,7 +43,7 @@ export interface Page {
   markdown: string;
   tokens: number;
 }
-export function convert(html: string, url: string): Page {
+export function convert(html: string | Uint8Array, url: string): Page {
   return JSON.parse(run(html, url));
 }
 export function rank(corpus: string, query: string, limit = 8): string {

@@ -40,8 +40,20 @@ before(async () => {
         },
       ]),
   );
+  modules['instrumented.js'] = {
+    type: 'esm',
+    contents: `
+    import Edge from './index.js';
+    const points = [];
+    export default class extends Edge {
+      constructor(ctx, env) { super(ctx, { ...env, AGENT_TELEMETRY: { writeDataPoint(p) { points.push(p); } } }); }
+      async events() { return points.splice(0); }
+    }`,
+  };
   const rpcClean = `export default { async fetch(req, env) {
     const args = await req.json();
+    if (args.op === 'events') return Response.json(await env.EDGE.events());
+    if (args.op === 'fallbackFor') return Response.json(await env.EDGE.fallbackFor(args.url, args.accept ?? null));
     if (args.op === 'notFound') return (await env.EDGE.notFound(args.url,args.corpus)) ?? new Response(null,{status:204});
     if (args.op === 'autoLlms') return (await env.EDGE.autoLlms(args.url,args.home,args.xml)) ?? new Response(null,{status:204});
     if (args.op === 'wellKnown') return (await env.EDGE.wellKnown(args.url)) ?? new Response(null,{status:404});
@@ -68,7 +80,7 @@ before(async () => {
         config: {
           name: 'agent-edge',
           compatibilityDate: '2026-12-01',
-          manifest: { mainModule: 'index.js', modulesRoot: dir, modules },
+          manifest: { mainModule: 'instrumented.js', modulesRoot: dir, modules },
         },
       },
     ],
@@ -176,4 +188,177 @@ test('honors the preferred representation, origin revalidation and Markdown HEAD
   assert.match(res.headers.get('Content-Type'), /^text\/markdown/);
   assert.equal(res.headers.get('Cache-Control'), headers['Cache-Control']);
   assert.equal(await res.text(), '');
+});
+
+test('Next.js RSC Vary tokens keep Markdown cacheable, normalize Vary, hit LRU, and serve 304', async () => {
+  await rpc({ op: 'events' });
+  const nextVary =
+    'RSC, Next-Router-State-Tree, Next-Router-Prefetch, Next-Router-Segment-Prefetch, Next-Url';
+  const headers = {
+    'Content-Type': 'text/html; charset=utf-8',
+    Vary: nextVary,
+    'Cache-Control': 's-maxage=31536000, stale-while-revalidate=2592000',
+    ETag: '"next-v1"',
+  };
+  const url = base + '/pricing';
+  const first = await wrap({ url, body: '<main><h1>Pricing</h1><p>Self-serve</p></main>', headers });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('Cache-Control'), headers['Cache-Control']);
+  assert.equal(first.headers.get('Vary'), 'Accept');
+  assert.equal(first.headers.get('ETag'), 'W/"ae2-md-next-v1"');
+  assert.match(await first.text(), /Pricing/);
+
+  const second = await wrap({ url, body: 'unused-on-hit', headers });
+  assert.match(await second.text(), /Pricing/);
+  const events = await (await rpc({ op: 'events' })).json();
+  const mdEvents = events.filter((e) => e.blobs[1] === 'markdown');
+  assert.deepEqual(
+    mdEvents.map((e) => e.blobs[4]),
+    ['miss', 'hit'],
+  );
+
+  const notMod = await wrap({ url, body: 'unused', headers, meta: { ifNoneMatch: 'W/"ae2-md-next-v1"' } });
+  assert.equal(notMod.status, 304);
+  assert.equal(notMod.headers.get('Vary'), 'Accept');
+  assert.equal(await notMod.text(), '');
+
+  const priv = await wrap({ url, body: '<p>secret</p>', headers: { ...headers, Vary: nextVary + ', Cookie' } });
+  assert.equal(priv.headers.get('Cache-Control'), 'private, no-store');
+  assert.match(priv.headers.get('Vary') ?? '', /\bCookie\b/);
+});
+
+test('no-ETag origins with must-revalidate preserve Cache-Control, derive digest ETag, hit LRU, and return 304', async () => {
+  await rpc({ op: 'events' });
+  for (const [path, cc] of [
+    ['/guide', 'public, max-age=14400, must-revalidate'],
+    ['/article', 'public, max-age=0, must-revalidate'],
+  ]) {
+    const url = base + path;
+    const body = '<main><h1>Guide</h1><p>Body copy for digest caching.</p></main>';
+    const headers = { 'Content-Type': 'text/html', 'Cache-Control': cc, Vary: 'accept-encoding' };
+    const first = await wrap({ url, body, headers });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('Cache-Control'), cc);
+    const etag = first.headers.get('ETag');
+    assert.match(etag ?? '', /^W\/"ae2-md-[0-9a-f]{24}"$/);
+    assert.match(await first.text(), /Body copy/);
+
+    const second = await wrap({ url, body, headers });
+    assert.equal(second.headers.get('ETag'), etag);
+    assert.match(await second.text(), /Body copy/);
+
+    const notMod = await wrap({ url, body, headers, meta: { ifNoneMatch: etag } });
+    assert.equal(notMod.status, 304);
+    assert.equal(notMod.headers.get('ETag'), etag);
+    assert.equal(await notMod.text(), '');
+  }
+  const events = await (await rpc({ op: 'events' })).json();
+  const details = events.filter((e) => e.blobs[1] === 'markdown').map((e) => e.blobs[4]);
+  assert.deepEqual(details, ['miss', 'hit', 'miss', 'hit']);
+});
+
+test('double-wrapped HTML strips ae2-html prefix and skips duplicate decoration and telemetry', async () => {
+  await rpc({ op: 'events' });
+  const url = base + '/projects/';
+  const preDecorated = { 'Content-Type': 'text/html', ETag: 'W/"ae2-html-orig99"', 'Content-Signal': 'ai-train=yes' };
+  const html = await wrap({
+    url,
+    accept: 'text/html',
+    body: '<head></head><body>Already decorated</body>',
+    headers: preDecorated,
+    meta: { ua: 'OAI-SearchBot/1.0' },
+  });
+  assert.equal(html.status, 200);
+  assert.equal(await html.text(), '<head></head><body>Already decorated</body>');
+  assert.deepEqual(await (await rpc({ op: 'events' })).json(), []);
+
+  const mdRes = await wrap({
+    url,
+    accept: md,
+    body: '<main><h1>Projects</h1></main>',
+    headers: preDecorated,
+    meta: { ua: 'OAI-SearchBot/1.0' },
+  });
+  assert.equal(mdRes.headers.get('ETag'), 'W/"ae2-md-orig99"');
+  const events = await (await rpc({ op: 'events' })).json();
+  assert.equal(events.filter((e) => e.blobs[1] === 'ai_crawler').length, 0);
+  assert.equal(events.filter((e) => e.blobs[1] === 'markdown').length, 1);
+});
+
+test('withAgentEdge skips RPC on scanner 404 probes and static assets, and handles HEAD .md without WASM', async () => {
+  const rpcCalls = [];
+  const originMethods = [];
+  const env = {
+    AGENT_EDGE: {
+      wellKnown: async () => (rpcCalls.push('wellKnown'), null),
+      search: async () => (rpcCalls.push('search'), new Response(null, { status: 404 })),
+      fallbackFor: async (u) => {
+        rpcCalls.push('fallbackFor:' + new URL(u).pathname);
+        return { canonical: base + '/pricing', recover: true };
+      },
+      notFound: async () => (rpcCalls.push('notFound'), new Response('404 md', { status: 404 })),
+      autoLlms: async () => (rpcCalls.push('autoLlms'), null),
+      wrap: async (_u, _a, method, _res, meta) => {
+        rpcCalls.push('wrap:' + method + ':' + (meta?.mdSuffix ?? ''));
+        return new Response(method === 'HEAD' ? null : 'converted', {
+          status: 200,
+          headers: { 'Content-Type': md, 'X-Robots-Tag': 'noindex' },
+        });
+      },
+    },
+  };
+  const next = async (req) => {
+    const p = new URL(req.url).pathname;
+    originMethods.push(req.method + ':' + p);
+    if (p === '/pricing') {
+      assert.equal(req.headers.get('If-Modified-Since'), null);
+      assert.equal(req.headers.get('If-None-Match'), null);
+      return new Response(req.method === 'HEAD' ? null : '<p>Pricing</p>', {
+        headers: { 'Content-Type': 'text/html', ETag: '"p1"' },
+      });
+    }
+    if (p === '/_astro/app.js') return new Response('console.log(1)', { headers: { 'Content-Type': 'application/javascript' } });
+    return new Response('missing', { status: 404 });
+  };
+
+  for (const [path, accept] of [
+    ['/wp-login.php', 'text/html'],
+    ['/gcp-credentials.json', 'text/markdown'],
+    ['/actuator/env', '*/*'],
+    ['/missing-browser', 'text/html'],
+    ['/_astro/app.js', 'text/markdown'],
+  ]) {
+    const res = await withAgentEdge(new Request(base + path, { headers: { Accept: accept } }), env, next);
+    await res.text();
+  }
+  assert.deepEqual(rpcCalls, []);
+
+  const headRes = await withAgentEdge(
+    new Request(base + '/pricing.md', { method: 'HEAD', headers: { 'If-Modified-Since': 'Thu, 10 Dec 2026 00:00:00 GMT' } }),
+    env,
+    next,
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(await headRes.text(), '');
+  assert.ok(originMethods.includes('HEAD:/pricing'));
+  assert.deepEqual(rpcCalls, ['fallbackFor:/pricing.md', 'wrap:HEAD:/pricing.md']);
+});
+
+test('protected paths omit .md alternates, /.md returns empty fallback, and synthetic responses set nosniff', async () => {
+  for (const path of ['/auth', '/api/status', '/admin/panel']) {
+    const res = await wrap({ url: base + path, accept: 'text/html', body: '<head></head><body>ok</body>' });
+    assert.ok(!(res.headers.get('Link') ?? '').includes('.md>'), path);
+    assert.ok(!(await res.text()).includes('type="text/markdown"'), path);
+  }
+  const dotMd = await (await rpc({ op: 'fallbackFor', url: base + '/.md', accept: 'text/html' })).json();
+  assert.equal(dotMd.canonical, undefined);
+
+  const search = await rpc({ op: 'search', url: base + '/.well-known/search?q=deploy', corpus: '- [Docs](/docs): deploy' });
+  assert.equal(search.headers.get('X-Content-Type-Options'), 'nosniff');
+  const nf = await rpc({ op: 'notFound', url: base + '/missing', corpus: '- [Docs](/docs): deploy' });
+  assert.equal(nf.headers.get('X-Content-Type-Options'), 'nosniff');
+  const cat = await rpc({ op: 'wellKnown', url: base + '/.well-known/api-catalog' });
+  assert.equal(cat.headers.get('X-Content-Type-Options'), 'nosniff');
+  const ard = await (await rpc({ op: 'wellKnown', url: base + '/.well-known/ai-catalog.json' })).text();
+  assert.doesNotMatch(ard, /Awesome GEO/i);
 });

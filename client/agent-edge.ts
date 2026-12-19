@@ -1,4 +1,8 @@
 const decoder = new TextDecoder();
+const staticAssetExt =
+  /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|json|xml|rss|atom|webmanifest|ics)$/i;
+const nonPage404Ext =
+  /\.(?:php|env|bak|sql|yml|yaml|toml|ini|log|txt|xml|json|js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|webmanifest|ics)$/i;
 // Use a clone for conversions so oversized or unsupported pages can pass through intact.
 export async function limitedBytes(res: Response, maxBytes = 2 * 1024 * 1024) {
   if (Number(res.headers.get('Content-Length')) > maxBytes) return null;
@@ -85,6 +89,7 @@ async function publicText(handler: Handler, url: URL, path: string, type: RegExp
     const res = await handler(new Request(new URL(path, url), { redirect: 'manual' }));
     if (res.status === 200 && type.test(res.headers.get('Content-Type') ?? ''))
       return await limitedText(res);
+    void res.body?.cancel().catch(() => {});
   } catch {
     /* Missing optional source. */
   }
@@ -101,24 +106,50 @@ export async function recover404(
   publicSource: Handler = next,
 ) {
   const url = new URL(request.url);
+  const isMd =
+    url.pathname.endsWith('.md') &&
+    url.pathname !== '/auth.md' &&
+    url.pathname !== '/.md' &&
+    !url.pathname.startsWith('/.well-known/');
+  const wantsMd = /text\/markdown/i.test(request.headers.get('Accept') ?? '');
+  if (url.pathname !== '/llms.txt' && !isMd && (!wantsMd || nonPage404Ext.test(url.pathname))) {
+    return original;
+  }
   const meta = requestMeta(request);
   const plan = await edge.fallbackFor(url.href, request.headers.get('Accept'));
   if (plan.auto) {
     const cached = await edge.autoLlms(url.href, '', null, meta);
-    if (cached) return cached;
+    if (cached) {
+      void original.body?.cancel().catch(() => {});
+      return cached;
+    }
     const [home, sitemap] = await Promise.all([
       publicText(publicSource, url, '/', /^text\/html\b/i),
       publicText(publicSource, url, '/sitemap.xml', /^(?:text|application)\/xml\b/i),
     ]);
-    return home ? ((await edge.autoLlms(url.href, home, sitemap, meta)) ?? original) : original;
+    const synth = home ? await edge.autoLlms(url.href, home, sitemap, meta) : null;
+    if (synth) {
+      void original.body?.cancel().catch(() => {});
+      return synth;
+    }
+    return original;
   }
   let res = original;
   if (plan.canonical) {
+    void original.body?.cancel().catch(() => {});
     const headers = new Headers(request.headers);
     headers.set('Accept', 'text/html');
+    headers.delete('If-None-Match');
+    headers.delete('If-Modified-Since');
+    let method = request.method === 'HEAD' ? 'HEAD' : 'GET';
     let canonical = new URL(plan.canonical);
     for (let hops = 0; ; hops++) {
-      res = await next(new Request(canonical, { headers, redirect: 'manual' }));
+      res = await next(new Request(canonical, { method, headers, redirect: 'manual' }));
+      if (method === 'HEAD' && (res.status === 405 || res.status === 501)) {
+        void res.body?.cancel().catch(() => {});
+        method = 'GET';
+        res = await next(new Request(canonical, { method, headers, redirect: 'manual' }));
+      }
       if (hops === 3 || ![301, 302, 303, 307, 308].includes(res.status)) break;
       const location = res.headers.get('Location');
       if (!location) break;
@@ -129,17 +160,23 @@ export async function recover404(
         break;
       }
       if (target.origin !== url.origin || target.username || target.password) break;
-      void res.body?.cancel();
+      void res.body?.cancel().catch(() => {});
       canonical = target;
     }
     if (res.status !== 404)
-      return edge.wrap(canonical.href, 'text/markdown', 'GET', privateResponse(request, res), {
+      return edge.wrap(canonical.href, 'text/markdown', request.method, privateResponse(request, res), {
         ...meta,
         mdSuffix: url.pathname,
       });
   }
-  if (plan.recover) return (await edge.notFound(url.href, await corpus(), meta)) ?? res;
-  return res;
+  if (plan.recover) {
+    const recovered = await edge.notFound(url.href, await corpus(), meta);
+    if (recovered) {
+      void res.body?.cancel().catch(() => {});
+      return request.method === 'HEAD' ? headOnly(recovered) : recovered;
+    }
+  }
+  return request.method === 'HEAD' ? headOnly(res) : res;
 }
 
 export function headOnly(res: Response) {
@@ -157,11 +194,13 @@ export async function withAgentEdge(
   if (!edge || !['GET', 'HEAD'].includes(request.method)) return next(request);
   const url = new URL(request.url);
   if (request.method === 'HEAD' && (
-    url.pathname.endsWith('.md') || url.pathname === '/.well-known/search' || url.pathname === '/llms.txt'
+    url.pathname === '/.well-known/search' || url.pathname === '/llms.txt'
   )) {
     const get = new Request(request, { method: 'GET' });
     return headOnly(await withAgentEdge(get, env, next, opts));
   }
+  if (!url.pathname.startsWith('/.well-known/') && staticAssetExt.test(url.pathname))
+    return next(request);
   const meta = requestMeta(request);
   const corpus = async () => {
     const handler = env.ASSETS ? env.ASSETS.fetch.bind(env.ASSETS) : next;
@@ -181,25 +220,31 @@ export async function withAgentEdge(
     }
   }
   const res = await next(request);
-  if (request.method === 'GET' && res.status === 404) {
+  if ((request.method === 'GET' || (request.method === 'HEAD' && url.pathname.endsWith('.md'))) && res.status === 404) {
     if (
       env.ASSETS &&
       (url.pathname === '/llms.txt' ||
         (url.pathname.endsWith('.md') &&
           url.pathname !== '/auth.md' &&
+          url.pathname !== '/.md' &&
           !url.pathname.startsWith('/.well-known/')))
     ) {
       const asset = await env.ASSETS.fetch(request);
       if (
         asset.status !== 404 &&
         !(asset.ok && /^text\/html\b/i.test(asset.headers.get('Content-Type') ?? ''))
-      )
-        return asset;
+      ) {
+        void res.body?.cancel().catch(() => {});
+        return request.method === 'HEAD' ? headOnly(asset) : asset;
+      }
+      void asset.body?.cancel().catch(() => {});
     }
     const fetchFallback: Handler = env.ASSETS
       ? async (req) => {
           const origin = await next(req);
-          return origin.status === 404 ? env.ASSETS!.fetch(req) : origin;
+          if (origin.status !== 404) return origin;
+          void origin.body?.cancel().catch(() => {});
+          return env.ASSETS!.fetch(req);
         }
       : next;
     return recover404(request, res, edge, next, corpus, fetchFallback);
@@ -209,7 +254,7 @@ export async function withAgentEdge(
     res.status !== 200 ||
     (type !== 'text/html' && !(type === 'text/plain' && url.pathname === '/robots.txt'))
   )
-    return res;
+    return request.method === 'HEAD' ? headOnly(res) : res;
   return edge.wrap(
     url.href,
     request.headers.get('Accept'),

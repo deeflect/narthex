@@ -50,7 +50,7 @@ function digest(skill: Skill) {
   }
   return result;
 }
-function openapi(origin: string) {
+function openapi(site: Site, origin: string) {
   const urlParam = {
     name: 'url',
     in: 'query',
@@ -106,13 +106,17 @@ function openapi(origin: string) {
   );
   return {
     openapi: '3.1.0',
-    info: { title: 'Awesome GEO public tools', version: '1.0.0' },
+    info: { title: site.host + ' public tools', version: '1.0.0' },
     servers: [{ url: origin }],
     paths,
   };
 }
 function json(data: unknown, type = 'application/json', cors = false) {
-  const headers = new Headers({ 'Content-Type': type, 'Cache-Control': 'public, max-age=300' });
+  const headers = new Headers({
+    'Content-Type': type,
+    'Cache-Control': 'public, max-age=300',
+    'X-Content-Type-Options': 'nosniff',
+  });
   if (cors) headers.set('Access-Control-Allow-Origin', '*');
   return new Response(JSON.stringify(data), { headers });
 }
@@ -149,11 +153,11 @@ function ard(site: Site) {
   if (site.openapi)
     entries.push(
       entry(
-        'api:geo-tools',
-        'Awesome GEO public tools',
+        'api:tools',
+        site.host + ' public tools',
         'application/vnd.oai.openapi+json',
         origin + known + 'openapi.json',
-        'How can I check crawler access to a website?',
+        'What public tools are available on ' + site.host + '?',
       ),
     );
   if (site.apiCatalog)
@@ -182,7 +186,7 @@ export async function discover(site: Site, path: string): Promise<Response | nul
       'application/linkset+json',
     );
   }
-  if (path === known + 'openapi.json' && site.openapi) return json(openapi(origin));
+  if (path === known + 'openapi.json' && site.openapi) return json(openapi(site, origin));
   if (path === known + 'mcp/server-card.json' && site.mcp) return json(site.mcp);
   if (path === known + 'oauth-authorization-server' && site.oauthServer)
     return json(site.oauthServer, 'application/json', true);
@@ -194,6 +198,7 @@ export async function discover(site: Site, path: string): Promise<Response | nul
       headers: {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'public, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   if (!site.skills || !path.startsWith(skillRoot)) return null;
@@ -211,5 +216,9 @@ export async function discover(site: Site, path: string): Promise<Response | nul
       ),
     });
   const skill = site.skills.find((s) => path === skillRoot + s.name + '/SKILL.md');
-  return skill ? new Response(skillText(skill), { headers: { 'Content-Type': markdown } }) : null;
+  return skill
+    ? new Response(skillText(skill), {
+        headers: { 'Content-Type': markdown, 'X-Content-Type-Options': 'nosniff' },
+      })
+    : null;
 }

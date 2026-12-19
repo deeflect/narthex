@@ -44,13 +44,19 @@ async function publicFile(href: string, host: string, limit: number) {
   for (let hop = 0; hop < 5; hop++) {
     if (!siteUrl(href, host)) throw Error('Foreign redirect');
     const res = await fetch(href, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
-    if (res.status === 429) throw new Backoff(res);
+    if (res.status === 429) {
+      void res.body?.cancel().catch(() => {});
+      throw new Backoff(res);
+    }
     if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.has('Location')) {
       href = new URL(res.headers.get('Location')!, href).href;
-      void res.body?.cancel();
+      void res.body?.cancel().catch(() => {});
       continue;
     }
-    if (res.status !== 200) throw Error('HTTP ' + res.status);
+    if (res.status !== 200) {
+      void res.body?.cancel().catch(() => {});
+      throw Error('HTTP ' + res.status);
+    }
     const body = await limitedText(res, limit);
     if (body === null) throw Error('File exceeds limit');
     return { href, body };
@@ -165,7 +171,11 @@ async function runHost(store: Store, site: Site, dry: boolean): Promise<Report> 
         redirect: 'manual',
         signal: AbortSignal.timeout(15000),
       });
-      if (response.status === 429) throw new Backoff(response);
+      if (response.status === 429) {
+        void response.body?.cancel().catch(() => {});
+        throw new Backoff(response);
+      }
+      void response.body?.cancel().catch(() => {});
       if (![200, 202].includes(response.status)) throw Error('IndexNow HTTP ' + response.status);
       for (const url of eligible) {
         delete pending[url];

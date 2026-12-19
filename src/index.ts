@@ -37,9 +37,19 @@ type Cached =
     }
   | { kind: 'corpus' | 'auto_llms'; body: string }
   | { kind: 'search'; body: string };
-const cache = new Lru<Cached>();
+const cache = new Lru<Cached>(512, 16 * 1024 * 1024);
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const frameworkVary = new Set([
+  'rsc',
+  'next-router-state-tree',
+  'next-router-prefetch',
+  'next-router-segment-prefetch',
+  'next-url',
+]);
+const allowedVary = new Set(['', 'accept', 'accept-encoding', ...frameworkVary]);
+const staticAssetExt =
+  /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|json|xml|rss|atom|webmanifest|ics)$/i;
+const protectedPath = /^\/(?:api|admin|auth|account|app)(?:\/|$)/;
 
 function mime(res: Response) {
   return res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
@@ -70,14 +80,23 @@ function shared(headers: Headers, allowRevalidate = false) {
   const policy = headers.get('Cache-Control') ?? '';
   const disallow = allowRevalidate
     ? /(?:^|,)\s*(?:private|no-store)\b/i
-    : /(?:^|,)\s*(?:private|no-store|no-cache|must-revalidate|max-age\s*=\s*0|s-maxage\s*=\s*0)\b/i;
+    : /(?:^|,)\s*(?:private|no-store|no-cache|max-age\s*=\s*0|s-maxage\s*=\s*0)\b/i;
   return (
     !headers.has('Set-Cookie') &&
     !disallow.test(policy) &&
     !(headers.get('Vary') ?? '')
       .split(',')
-      .some((v) => !['', 'accept', 'accept-encoding'].includes(v.trim().toLowerCase()))
+      .some((v) => !allowedVary.has(v.trim().toLowerCase()))
   );
+}
+function stripFrameworkVary(headers: Headers) {
+  const raw = headers.get('Vary');
+  if (!raw) return;
+  const kept = raw
+    .split(',')
+    .map((v) => v.trim())
+    .filter((v) => v && !frameworkVary.has(v.toLowerCase()));
+  headers.set('Vary', kept.length ? kept.join(', ') : 'Accept');
 }
 async function corpusFor(site: Site, url: URL, short = false) {
   const origin = 'https://' + url.hostname;
@@ -90,16 +109,29 @@ async function corpusFor(site: Site, url: URL, short = false) {
       // Follow only known aliases of the same site. Never forward visitor credentials.
       let target = new URL(path, origin);
       for (let i = 0; i < 4; i++) {
-        const res = await fetch(target, { redirect: 'manual' });
-        if (res.status >= 300 && res.status < 400 && res.headers.has('Location')) {
+        const res = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+        if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.has('Location')) {
+          void res.body?.cancel().catch(() => {});
           target = new URL(res.headers.get('Location')!, target);
-          if (target.protocol !== 'https:' || target.port || siteFor(target.hostname) !== site) break;
+          if (
+            target.protocol !== 'https:' ||
+            target.port ||
+            target.username ||
+            target.password ||
+            siteFor(target.hostname) !== site
+          )
+            break;
           continue;
         }
-        if (!res.ok || !/^text\/(?:plain|markdown|x-markdown)$/.test(mime(res) ?? '')) break;
+        if (!res.ok || !/^text\/(?:plain|markdown|x-markdown)$/.test(mime(res) ?? '')) {
+          void res.body?.cancel().catch(() => {});
+          break;
+        }
         const body = await limitedText(res);
         if (!body?.trim() || /^\s*(?:<!doctype\s+html|<html\b)/i.test(body)) break;
-        if (shared(res.headers)) cache.set(key, { kind: 'corpus', body }, body, 600_000);
+        if (shared(res.headers, true)) {
+          cache.set(key, { kind: 'corpus', body }, body, shared(res.headers) ? 600_000 : 300_000);
+        }
         return body;
       }
     } catch {
@@ -125,6 +157,7 @@ async function relatedPages(site: Site, url: URL, corpus: string, query: string,
 
 function mdAlternatePath(pathname: string, site: Site): string | null {
   if (pathname === '/') return '/index.md';
+  if (pathname.startsWith('/.well-known/') || protectedPath.test(pathname)) return null;
   const trimmed = pathname.replace(/\/+$/, '');
   if (!trimmed || trimmed.endsWith('.md')) return null;
   if (/\.[a-z0-9]{2,5}$/i.test(trimmed) && !/\.html?$/i.test(trimmed)) return null;
@@ -137,6 +170,7 @@ function derivedEtag(originEtag: string | null, variant: 'md' | 'html'): string 
     .trim()
     .replace(/^W\//i, '')
     .replace(/^"|"$/g, '')
+    .replace(/^(?:ae2-(?:html|md)-)+/i, '')
     .replace(/[^A-Za-z0-9._:-]/g, '');
   return clean ? `W/"ae2-${variant}-${clean}"` : null;
 }
@@ -263,7 +297,12 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     const url = new URL(reqUrl),
       site = siteFor(url.hostname);
     if (!site?.search || url.pathname !== searchPath) return new Response(null, { status: 404 });
-    const headers = { 'Accept-Query': 'q', 'Content-Type': markdownType, 'X-Robots-Tag': 'noindex' };
+    const headers = {
+      'Accept-Query': 'q',
+      'Content-Type': markdownType,
+      'X-Robots-Tag': 'noindex',
+      'X-Content-Type-Options': 'nosniff',
+    };
     const query = (url.searchParams.get('q') ?? '').trim();
     if (!query)
       return new Response('# Search results for: ""\n\nPass `?q=<query>` to search this site.', {
@@ -303,26 +342,28 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       site = siteFor(url.hostname);
     if (!site || res.status !== 200 || !['GET', 'HEAD'].includes(method)) return res;
     const type = mime(res);
-    if (type === 'text/html' || url.pathname === '/robots.txt')
+    const originEtag = res.headers.get('ETag');
+    const alreadyDecorated = type === 'text/html' && /^W\/"ae2-html-/i.test(originEtag ?? '');
+    if ((type === 'text/html' && !alreadyDecorated) || url.pathname === '/robots.txt')
       visit(this.env.AGENT_TELEMETRY, url, meta, type === 'text/html');
     const immutable = /(?:^|,)\s*no-transform\s*(?:,|$)/i.test(res.headers.get('Cache-Control') ?? '');
     if (url.pathname === '/robots.txt' && type === 'text/plain' && method === 'GET' && !immutable)
       return robots(res, site);
     if (type !== 'text/html') return res;
     const headers = htmlHeaders(res, site, url.pathname);
-    const originEtag = res.headers.get('ETag');
     const originLastModified = res.headers.get('Last-Modified');
     if (!immutable && site.markdown && acceptsMarkdown(acceptHeader)) {
       url.hash = '';
       const etag = originEtag;
-      const mdEtag = derivedEtag(etag, 'md');
-      const cacheable = shared(headers, Boolean(etag));
+      let mdEtag = derivedEtag(etag, 'md');
+      const cacheable = shared(headers, true);
       const policy = cacheable
         ? headers.get('Cache-Control') || 'public, max-age=300'
         : 'private, no-store';
       const unchanged = cacheable && matchesIfNoneMatch(meta.ifNoneMatch, mdEtag);
       if (unchanged || method === 'HEAD') {
         changed(headers);
+        stripFrameworkVary(headers);
         if (mdEtag) headers.set('ETag', mdEtag);
         if (originLastModified) headers.set('Last-Modified', originLastModified);
         headers.set('Content-Type', markdownType);
@@ -332,16 +373,29 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
         void res.body?.cancel().catch(() => {});
         return new Response(null, { status: unchanged ? 304 : 200, headers });
       }
-      const key = url.href + '::' + (etag || res.headers.get('Content-Length') || 'no-etag');
+      const key = url.href + '::' + (etag || 'no-etag');
       const hit = cacheable ? cache.get(key) : undefined;
       let page = hit?.kind === 'markdown' && etag ? hit : undefined;
       if (!page) {
         const bytes = await limitedBytes(res.clone());
         if (bytes === null) return new Response(res.body, { headers });
         const digest = cacheable && !etag ? await sha256(bytes) : undefined;
+        if (digest) mdEtag = `W/"ae2-md-${digest.slice(0, 24)}"`;
+        if (cacheable && digest && matchesIfNoneMatch(meta.ifNoneMatch, mdEtag)) {
+          changed(headers);
+          stripFrameworkVary(headers);
+          headers.set('ETag', mdEtag!);
+          if (originLastModified) headers.set('Last-Modified', originLastModified);
+          headers.set('Content-Type', markdownType);
+          headers.set('Cache-Control', policy);
+          headers.set('X-Agent-Edge', '1');
+          if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
+          void res.body?.cancel().catch(() => {});
+          return new Response(null, { status: 304, headers });
+        }
         if (cacheable && digest && hit?.kind === 'markdown' && hit.digest === digest) page = hit;
         else {
-          const converted = convert(decoder.decode(bytes), url.href);
+          const converted = convert(bytes, url.href);
           if (converted.limited) return new Response(res.body, { headers });
           const meta = {
             title: converted.title,
@@ -372,10 +426,11 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
             reduction,
             digest,
           };
-          if (cacheable) cache.set(key, page, body, 300_000);
+          if (cacheable) cache.set(key, page, body, 1_800_000);
         }
       }
       changed(headers);
+      stripFrameworkVary(headers);
       if (mdEtag) headers.set('ETag', mdEtag);
       if (originLastModified) headers.set('Last-Modified', originLastModified);
       if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
@@ -396,13 +451,24 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       void res.body?.cancel().catch(() => {});
       return new Response(page.body, { headers });
     }
+    if (alreadyDecorated) {
+      if (shared(headers, true) && matchesIfNoneMatch(meta.ifNoneMatch, originEtag)) {
+        changed(headers);
+        headers.set('ETag', originEtag!);
+        if (originLastModified) headers.set('Last-Modified', originLastModified);
+        void res.body?.cancel().catch(() => {});
+        return new Response(null, { status: 304, headers });
+      }
+      if (method === 'HEAD') void res.body?.cancel().catch(() => {});
+      return new Response(method === 'HEAD' ? null : res.body, { headers: res.headers });
+    }
     if (
       !immutable &&
       method === 'GET' &&
       (site.search || site.webMcp || site.entityGroup || (site.markdown && site.mdSuffix))
     ) {
       const htmlEtag = derivedEtag(originEtag, 'html');
-      if (shared(headers, Boolean(originEtag)) && matchesIfNoneMatch(meta.ifNoneMatch, htmlEtag)) {
+      if (shared(headers, true) && matchesIfNoneMatch(meta.ifNoneMatch, htmlEtag)) {
         changed(headers);
         headers.set('ETag', htmlEtag!);
         if (originLastModified) headers.set('Last-Modified', originLastModified);
@@ -421,6 +487,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
         headers: outHeaders,
       });
     }
+    if (method === 'HEAD') void res.body?.cancel().catch(() => {});
     return new Response(method === 'HEAD' ? null : res.body, { headers });
   }
   async scheduled() {
@@ -434,12 +501,13 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       site = siteFor(url.hostname);
     if (!site) return {};
     if (site.autoLlmsTxt && url.pathname === '/llms.txt') return { auto: true };
+    if (protectedPath.test(url.pathname) || url.pathname.startsWith('/.well-known/')) return {};
     const suffix =
       site.markdown &&
       site.mdSuffix !== false &&
       url.pathname.endsWith('.md') &&
       url.pathname !== '/auth.md' &&
-      !url.pathname.startsWith('/.well-known/');
+      url.pathname !== '/.md';
     const recover = site.search && (suffix || acceptsMarkdown(accept));
     if (!suffix) return { recover };
     url.pathname = url.pathname.replace(/\/index\.md$/, '/').replace(/\.md$/, '');
@@ -487,6 +555,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
         Vary: 'Accept',
         'X-Agent-Edge': '1',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
@@ -527,19 +596,23 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     }
     emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), 'auto_llms');
     return new Response(body, {
-      headers: { 'Content-Type': markdownType, 'Cache-Control': 'public, max-age=1800' },
+      headers: {
+        'Content-Type': markdownType,
+        'Cache-Control': 'public, max-age=1800',
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   }
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url),
       site = siteFor(url.hostname);
     if (!site || !['GET', 'HEAD'].includes(request.method)) return fetch(request);
-    if (/^\/(?:api|admin|auth|account|app)(?:\/|$)/.test(url.pathname)) return fetch(request);
+    if (protectedPath.test(url.pathname)) return fetch(request);
     if ((site.publicOnly || url.pathname === '/index.md') &&
         (request.headers.has('Cookie') || request.headers.has('Authorization')))
       return fetch(request);
     if (request.method === 'HEAD' && (
-      url.pathname.endsWith('.md') || url.pathname === searchPath || (site.autoLlmsTxt && url.pathname === '/llms.txt')
+      url.pathname === searchPath || (site.autoLlmsTxt && url.pathname === '/llms.txt')
     )) return headOnly(await this.fetch(new Request(request, { method: 'GET' })));
     if (site.serveIndexNowKey && url.pathname === '/' + site.indexNowKey + '.txt')
       return new Response(request.method === 'HEAD' ? null : site.indexNowKey, {
@@ -549,21 +622,26 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     if (known) return request.method === 'HEAD' ? new Response(null, known) : known;
     if (request.method === 'GET' && url.pathname === searchPath && site.search)
       return this.search(request.url, null, requestMeta(request));
+    if (!url.pathname.startsWith('/.well-known/') && staticAssetExt.test(url.pathname))
+      return fetch(request);
     const accept = request.headers.get('Accept');
     let upstreamReq = request;
     if (acceptsMarkdown(accept)) {
       const headers = new Headers(request.headers);
       headers.set('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8');
+      headers.delete('If-None-Match');
+      headers.delete('If-Modified-Since');
       upstreamReq = new Request(request, { headers });
     }
     const origin = await fetch(upstreamReq);
     if (site.mdSuffix && site.markdown && url.pathname.endsWith('.md') && url.pathname !== '/auth.md' &&
-        !url.pathname.startsWith('/.well-known/') && origin.status === 200 && mime(origin) === 'text/html') {
+        url.pathname !== '/.md' && !url.pathname.startsWith('/.well-known/') && origin.status === 200 &&
+        mime(origin) === 'text/html') {
       // SPA fallbacks can return a successful HTML shell for a nonexistent Markdown file.
       void origin.body?.cancel().catch(() => {});
       return recover404(request, new Response(null, { status: 404 }), this, fetch, () => corpusFor(site, url));
     }
-    if (request.method === 'GET' && origin.status === 404)
+    if ((request.method === 'GET' || (request.method === 'HEAD' && url.pathname.endsWith('.md'))) && origin.status === 404)
       return recover404(request, origin, this, fetch, () => corpusFor(site, url));
     const res =
       origin.status === 200 && mime(origin) === 'text/html'
