@@ -60,8 +60,10 @@ Queried directly from Cloudflare Workers SQL (`events.workersInvocations`) and A
 | **Edge BM25 search** | `/.well-known/search?q={query}` in Rust/WASM over `/llms-full.txt` or `/llms.txt` in `<0.2 ms` CPU, plus optional WebMCP `document.modelContext` registration |
 | **Agent 404 recovery** | Missing URLs requested as Markdown return `404 text/markdown` with the top 5 BM25 matching pages |
 | **Opt-in discovery** | `Content-Signal`, RFC 8288 `Link` headers, RFC 9727 `api-catalog`, OpenAPI 3.1, MCP Server Card (`SEP-2127`), Agent Skills Discovery (`SHA-256`), ARD (`ai-catalog.json`), RFC 8414 OAuth metadata, auto-`/llms.txt` |
-| **AI bot telemetry** | Zero-cookie Analytics Engine logging for `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `ChatGPT-User`, `GPTBot`, search queries, token savings, and AI referrals |
+| **AI bot telemetry** | Zero-cookie Analytics Engine logging for `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `ChatGPT-User`, `GPTBot`, `ShapBot` (Parallel), `ExaSearchBot`, `KeenableBot`, Meta crawlers, search queries, token savings, and AI referrals |
 | **Anti-spam IndexNow** | Daily sitemap-diff cron backed by KV: silent bootstrap, bulk-rebuild guard, 24 h per-URL cooldown, `429 Retry-After` compliance |
+
+> **Trailing slashes:** some crawlers drop the final `/` and spend a request on your `301`. If your site redirects `/page` to `/page/`, add a Cloudflare URL rewrite that appends the slash when `Accept` starts with `text/markdown`. Leave the redirect in place for HTML.
 
 ---
 

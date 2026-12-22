@@ -23,6 +23,12 @@ const bots = [
   'Bingbot',
   'ClaudeCode',
   'Cursor',
+  'ShapBot',
+  'Shap-User',
+  'KeenableBot',
+  'ExaSearchBot',
+  'meta-webindexer',
+  'meta-externalagent',
 ];
 export function botFamily(ua = '') {
   const normalized = ua.toLowerCase().replace(/claude[ -]code/g, 'claudecode');

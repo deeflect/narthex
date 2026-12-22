@@ -82,6 +82,16 @@ before(async () => {
           compatibilityDate: '2026-12-01',
           manifest: { mainModule: 'instrumented.js', modulesRoot: dir, modules },
         },
+        dev: {
+          outboundService: {
+            type: 'fetcher',
+            // An origin that honours Range, so a forwarded Range header would truncate the page.
+            handler: (req) =>
+              req.headers.has('Range')
+                ? new Response('<html', { status: 206, headers: { 'Content-Type': 'text/html' } })
+                : new Response('<html><body><h1>Whole page</h1></body></html>', { headers: { 'Content-Type': 'text/html' } }),
+          },
+        },
       },
     ],
   });
@@ -361,4 +371,61 @@ test('protected paths omit .md alternates, /.md returns empty fallback, and synt
   assert.equal(cat.headers.get('X-Content-Type-Options'), 'nosniff');
   const ard = await (await rpc({ op: 'wellKnown', url: base + '/.well-known/ai-catalog.json' })).text();
   assert.doesNotMatch(ard, /Awesome GEO/i);
+});
+
+test('protected paths pass through wrap untouched however they are spelled, look-alikes still convert', async () => {
+  const body = '<html><head></head><body>private</body></html>';
+  for (const path of ['/api', '/Admin', '/app/x', '/%61pi', '//api', '/x/../api', '/x%2f..%2fapi', '/%5Capi/x', '/%61pi/%zz']) {
+    const res = await wrap({ url: base + path, body });
+    assert.match(res.headers.get('Content-Type'), /^text\/html/, path);
+    assert.equal(res.headers.get('X-Agent-Edge'), null, path);
+    assert.equal(await res.text(), body, path);
+  }
+  for (const path of ['/apiary', '/application', '/administrator', '/api.v2']) {
+    const res = await wrap({ url: base + path });
+    assert.match(res.headers.get('Content-Type'), /^text\/markdown/, path);
+  }
+  const nf = await rpc({ op: 'notFound', url: base + '/API/missing', corpus: '- [A](/a)' });
+  assert.equal(nf.status, 204);
+  const twin = await (await rpc({ op: 'fallbackFor', url: base + '/AUTH.md', accept: md })).json();
+  assert.equal(twin.canonical, undefined);
+});
+test('protocol-relative paths never become Markdown alternates', async () => {
+  const res = await wrap({ url: base + '//evil.example/page', accept: 'text/html', body: '<head></head><body>ok</body>' });
+  assert.ok(!(res.headers.get('Link') ?? '').includes('<//'));
+  assert.ok(!(await res.text()).includes('href="//'));
+});
+test('search queries cannot evict cached Markdown pages', async () => {
+  const read = async (text) =>
+    (await wrap({ url: base + '/evict-probe', body: text, headers: { 'Content-Type': 'text/html', ETag: '"e1"' } })).text();
+  assert.match(await read('kept'), /kept/);
+  const corpus = '- [Apples](/fruit): Orchard';
+  for (let i = 0; i < 600; i++)
+    await (await rpc({ op: 'search', url: base + '/.well-known/search?q=flood' + i, corpus })).text();
+  assert.match(await read('refetched'), /kept/);
+});
+test('search reports an unavailable corpus as an uncached 503', async () => {
+  const res = await rpc({ op: 'search', url: base + '/.well-known/search?q=apples', corpus: '' });
+  assert.equal(res.status, 503);
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+});
+test('.md twins that fall back to HTML stay noindex', async () => {
+  const body = '<div>'.repeat(150) + 'deep' + '</div>'.repeat(150);
+  const res = await wrap({ url: base + '/deep-twin', body, meta: { mdSuffix: '/deep-twin.md' } });
+  assert.match(res.headers.get('Content-Type'), /^text\/html/);
+  assert.equal(res.headers.get('X-Robots-Tag'), 'noindex');
+});
+test('HEAD and GET return the same derived HTML ETag', async () => {
+  const opts = { url: base + '/etag-head', accept: 'text/html', headers: { 'Content-Type': 'text/html', ETag: '"h1"' } };
+  const get = await wrap(opts);
+  await get.text();
+  const head = await wrap({ ...opts, method: 'HEAD' });
+  assert.equal(get.headers.get('ETag'), 'W/"ae2-html-h1"');
+  assert.equal(head.headers.get('ETag'), get.headers.get('ETag'));
+});
+test('Range requests still get the full Markdown representation', async () => {
+  const worker = await mf.getWorker('agent-edge');
+  const res = await worker.fetch(base + '/ranged', { headers: { Accept: md, Range: 'bytes=0-4' } });
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /# Whole page/);
 });

@@ -38,6 +38,8 @@ type Cached =
   | { kind: 'corpus' | 'auto_llms'; body: string }
   | { kind: 'search'; body: string };
 const cache = new Lru<Cached>(512, 16 * 1024 * 1024);
+// Visitors choose search keys, so they get their own pool and cannot evict pages or corpora.
+const searchCache = new Lru<Cached>(128, 2 * 1024 * 1024);
 const encoder = new TextEncoder();
 const frameworkVary = new Set([
   'rsc',
@@ -49,7 +51,18 @@ const frameworkVary = new Set([
 const allowedVary = new Set(['', 'accept', 'accept-encoding', ...frameworkVary]);
 const staticAssetExt =
   /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|json|xml|rss|atom|webmanifest|ics)$/i;
-const protectedPath = /^\/(?:api|admin|auth|account|app)(?:\/|$)/;
+const protectedSegment = /^(?:api|admin|auth|account|app)$/i;
+// Origins may fold case, merge slashes, read \ as /, decode %XX or resolve dot segments, so match the path they would route.
+function isProtected(pathname: string) {
+  // Decode ASCII escapes one by one: a malformed %XX elsewhere must not hide a %61pi prefix.
+  const decoded = pathname.replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  const stack: string[] = [];
+  for (const seg of decoded.split(/[/\\]+/)) {
+    if (seg === '..') stack.pop();
+    else if (seg && seg !== '.') stack.push(seg);
+  }
+  return protectedSegment.test(stack[0] ?? '');
+}
 
 function mime(res: Response) {
   return res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
@@ -157,7 +170,8 @@ async function relatedPages(site: Site, url: URL, corpus: string, query: string,
 
 function mdAlternatePath(pathname: string, site: Site): string | null {
   if (pathname === '/') return '/index.md';
-  if (pathname.startsWith('/.well-known/') || protectedPath.test(pathname)) return null;
+  // A leading // would make the alternate a protocol-relative link to another host.
+  if (pathname.startsWith('//') || pathname.startsWith('/.well-known/') || isProtected(pathname)) return null;
   const trimmed = pathname.replace(/\/+$/, '');
   if (!trimmed || trimmed.endsWith('.md')) return null;
   if (/\.[a-z0-9]{2,5}$/i.test(trimmed) && !/\.html?$/i.test(trimmed)) return null;
@@ -276,6 +290,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     if (!site || !url.pathname.startsWith('/.well-known/')) return null;
     const res = await discover(site, url.pathname);
     if (res) {
+      res.headers.set('X-Content-Type-Options', 'nosniff');
       const name = url.pathname.slice('/.well-known/'.length).split('/')[0];
       const detail = name.startsWith('oauth-')
         ? 'oauth'
@@ -313,11 +328,13 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     emit(this.env.AGENT_TELEMETRY, url, 'search', botFamily(meta.ua ?? ''), safeQuery(query));
     // The body echoes the query verbatim, so the key must not fold case.
     const searchKey = 'search:' + url.hostname.toLowerCase() + ':' + query;
-    const cached = cache.get(searchKey);
+    const cached = searchCache.get(searchKey);
     if (cached?.kind === 'search') return new Response(cached.body, { headers });
     const corpus = corpusText ?? (await corpusFor(site, url));
-    if (corpus === null)
+    // Bound sites pass '' when neither corpus file loads.
+    if (!corpus?.trim())
       return new Response(rank('', query) + '\nThe site corpus is temporarily unavailable.', {
+        status: 503,
         headers: { ...headers, 'Cache-Control': 'no-store' },
       });
     if (corpus.length > twoMiB || encoder.encode(corpus).length > twoMiB)
@@ -328,7 +345,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       if (links) body += '\nRelated pages:\n' + links + '\n';
     }
     // An empty corpus is usually a transient fetch failure; do not pin "no results" for 5 minutes.
-    if (corpus.trim()) cache.set(searchKey, { kind: 'search', body }, body, 300_000);
+    if (corpus.trim()) searchCache.set(searchKey, { kind: 'search', body }, body, 300_000);
     return new Response(body, { headers });
   }
   async wrap(
@@ -340,7 +357,8 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
   ): Promise<Response> {
     const url = new URL(reqUrl),
       site = siteFor(url.hostname);
-    if (!site || res.status !== 200 || !['GET', 'HEAD'].includes(method)) return res;
+    // Binding callers reach here for every page; protected paths go back byte-identical.
+    if (!site || res.status !== 200 || !['GET', 'HEAD'].includes(method) || isProtected(url.pathname)) return res;
     const type = mime(res);
     const originEtag = res.headers.get('ETag');
     const alreadyDecorated = type === 'text/html' && /^W\/"ae2-html-/i.test(originEtag ?? '');
@@ -353,6 +371,8 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     const headers = htmlHeaders(res, site, url.pathname);
     const originLastModified = res.headers.get('Last-Modified');
     if (!immutable && site.markdown && acceptsMarkdown(acceptHeader)) {
+      // Covers the HTML fallback too, so a .md URL never becomes an indexable copy.
+      if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
       url.hash = '';
       const etag = originEtag;
       let mdEtag = derivedEtag(etag, 'md');
@@ -369,7 +389,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
         headers.set('Content-Type', markdownType);
         headers.set('Cache-Control', policy);
         headers.set('X-Agent-Edge', '1');
-        if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
+        headers.set('X-Content-Type-Options', 'nosniff');
         void res.body?.cancel().catch(() => {});
         return new Response(null, { status: unchanged ? 304 : 200, headers });
       }
@@ -389,7 +409,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
           headers.set('Content-Type', markdownType);
           headers.set('Cache-Control', policy);
           headers.set('X-Agent-Edge', '1');
-          if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
+          headers.set('X-Content-Type-Options', 'nosniff');
           void res.body?.cancel().catch(() => {});
           return new Response(null, { status: 304, headers });
         }
@@ -433,10 +453,10 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       stripFrameworkVary(headers);
       if (mdEtag) headers.set('ETag', mdEtag);
       if (originLastModified) headers.set('Last-Modified', originLastModified);
-      if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
       headers.set('Content-Type', markdownType);
       headers.set('Cache-Control', policy);
       headers.set('X-Agent-Edge', '1');
+      headers.set('X-Content-Type-Options', 'nosniff');
       headers.set('X-Markdown-Reduction', page.reduction + '%');
       const numbers = [page.htmlBytes, page.outBytes, page.tokens, page.reduction];
       const actor = botFamily(meta.ua ?? '');
@@ -464,7 +484,6 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     }
     if (
       !immutable &&
-      method === 'GET' &&
       (site.search || site.webMcp || site.entityGroup || (site.markdown && site.mdSuffix))
     ) {
       const htmlEtag = derivedEtag(originEtag, 'html');
@@ -477,6 +496,11 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       }
       changed(headers);
       if (originLastModified) headers.set('Last-Modified', originLastModified);
+      if (method === 'HEAD') {
+        if (htmlEtag) headers.set('ETag', htmlEtag);
+        void res.body?.cancel().catch(() => {});
+        return new Response(null, { headers });
+      }
       const decorated = decorate(new Response(res.body, { headers }), url.hostname, site, url.pathname);
       if (!htmlEtag) return decorated;
       const outHeaders = new Headers(decorated.headers);
@@ -501,23 +525,24 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       site = siteFor(url.hostname);
     if (!site) return {};
     if (site.autoLlmsTxt && url.pathname === '/llms.txt') return { auto: true };
-    if (protectedPath.test(url.pathname) || url.pathname.startsWith('/.well-known/')) return {};
+    if (isProtected(url.pathname) || url.pathname.startsWith('/.well-known/')) return {};
+    const page = url.pathname.replace(/\/index\.md$/, '/').replace(/\.md$/, '');
     const suffix =
       site.markdown &&
       site.mdSuffix !== false &&
       url.pathname.endsWith('.md') &&
-      url.pathname !== '/auth.md' &&
-      url.pathname !== '/.md';
+      url.pathname !== '/.md' &&
+      !isProtected(page);
     const recover = site.search && (suffix || acceptsMarkdown(accept));
     if (!suffix) return { recover };
-    url.pathname = url.pathname.replace(/\/index\.md$/, '/').replace(/\.md$/, '');
+    url.pathname = page;
     return { canonical: url.href, recover };
   }
 
   async notFound(reqUrl: string, corpusText: string | null, meta: RequestMeta = {}) {
     const url = new URL(reqUrl),
       site = siteFor(url.hostname);
-    if (!site?.search) return null;
+    if (!site?.search || isProtected(url.pathname)) return null;
     let slug = url.pathname;
     try {
       slug = decodeURIComponent(slug);
@@ -607,7 +632,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     const url = new URL(request.url),
       site = siteFor(url.hostname);
     if (!site || !['GET', 'HEAD'].includes(request.method)) return fetch(request);
-    if (protectedPath.test(url.pathname)) return fetch(request);
+    if (isProtected(url.pathname)) return fetch(request);
     if ((site.publicOnly || url.pathname === '/index.md') &&
         (request.headers.has('Cookie') || request.headers.has('Authorization')))
       return fetch(request);
@@ -616,7 +641,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     )) return headOnly(await this.fetch(new Request(request, { method: 'GET' })));
     if (site.serveIndexNowKey && url.pathname === '/' + site.indexNowKey + '.txt')
       return new Response(request.method === 'HEAD' ? null : site.indexNowKey, {
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
       });
     const known = await this.wellKnown(request.url, requestMeta(request));
     if (known) return request.method === 'HEAD' ? new Response(null, known) : known;
@@ -631,6 +656,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       headers.set('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8');
       headers.delete('If-None-Match');
       headers.delete('If-Modified-Since');
+      headers.delete('Range');
       upstreamReq = new Request(request, { headers });
     }
     const origin = await fetch(upstreamReq);

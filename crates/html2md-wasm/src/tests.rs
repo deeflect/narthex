@@ -193,3 +193,9 @@ fn search_links_tool_directory_entries() {
     let corpus = "### Tools\n- robots.txt: https://example.com/tools/robots-txt/\n- AI: https://example.com/tools/ai/";
     assert!(search(corpus, "robots", 1).contains("[robots.txt](https://example.com/tools/robots-txt/)"));
 }
+#[test]
+fn icon_links_use_aria_label_or_title() {
+    let s = md("<a href='/'><svg></svg></a><a href='/a' aria-label='Home'><svg></svg></a><a href='/b' title='GitHub'><svg></svg></a>");
+    assert!(s.contains("[Home](https://test.com/a)"), "{s}");
+    assert!(s.contains("[GitHub](https://test.com/b)"), "{s}");
+}

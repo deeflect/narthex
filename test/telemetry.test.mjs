@@ -18,6 +18,12 @@ test('classifies all requested agents independently of UA casing', () => {
     'Bingbot',
     'ClaudeCode',
     'Cursor',
+    'ShapBot',
+    'Shap-User',
+    'KeenableBot',
+    'ExaSearchBot',
+    'meta-webindexer',
+    'meta-externalagent',
   ]) {
     assert.equal(botFamily('Mozilla/5.0 (' + family.toUpperCase() + '/1.2)'), family);
   }

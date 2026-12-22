@@ -101,6 +101,7 @@ export async function recover404(request, original, edge, next, corpus, publicSo
         headers.set('Accept', 'text/html');
         headers.delete('If-None-Match');
         headers.delete('If-Modified-Since');
+        headers.delete('Range');
         let method = request.method === 'HEAD' ? 'HEAD' : 'GET';
         let canonical = new URL(plan.canonical);
         for (let hops = 0;; hops++) {

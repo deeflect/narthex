@@ -148,6 +148,8 @@ fn attributes(mut s: &str) -> Vec<(&str, &str)> {
             "src",
             "alt",
             "start",
+            "aria-label",
+            "title",
         ]
         .iter()
         .any(|k| key.eq_ignore_ascii_case(k))
