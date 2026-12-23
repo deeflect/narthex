@@ -42,6 +42,8 @@ const cache = new Lru<Cached>(512, 16 * 1024 * 1024);
 // Visitors choose search keys, so they get their own pool and cannot evict pages or corpora.
 const searchCache = new Lru<Cached>(128, 2 * 1024 * 1024);
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const emptySpaShell = /<div\s[^<>]{0,500}?\bid=["'](?:root|app|__next)["'][^<>]{0,500}>\s*<\/div>/i;
 const frameworkVary = new Set([
   'rsc',
   'next-router-state-tree',
@@ -126,7 +128,8 @@ async function corpusFor(site: Site, url: URL, short = false) {
   const key = (short ? 'index:' : 'corpus:') + origin;
   const hit = cache.get(key);
   if (hit?.kind === 'corpus') return hit.body;
-  const paths = short ? ['/llms.txt'] : [site.llmsFullTxt ?? '/llms-full.txt', '/llms.txt'];
+  const paths =
+    short || site.llmsFullTxt === false ? ['/llms.txt'] : [site.llmsFullTxt ?? '/llms-full.txt', '/llms.txt'];
   for (const path of paths) {
     try {
       // Follow only known aliases of the same site. Never forward visitor credentials.
@@ -553,14 +556,18 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
         if (cacheable && digest && hit?.kind === 'markdown' && hit.digest === digest) page = hit;
         else {
           const converted = convert(bytes, url.href);
-          if (converted.limited) return new Response(res.body, { headers });
-          const meta = {
+          if (
+            converted.limited ||
+            (!meta.mdSuffix && converted.tokens === 0 && !converted.markdown.trim() && emptySpaShell.test(decoder.decode(bytes)))
+          )
+            return new Response(res.body, { headers });
+          const pageMeta = {
             title: converted.title,
             description: converted.description,
             image: converted.image,
             url: converted.canonical || url.href,
           };
-          const front = Object.entries(meta).map(([k, v]) => k + ': ' + yamlString(v));
+          const front = Object.entries(pageMeta).map(([k, v]) => k + ': ' + yamlString(v));
           if (site.search)
             front.push(
               'agent:',
@@ -583,7 +590,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
             reduction,
             digest,
           };
-          if (cacheable) cache.set(key, page, body, 1_800_000);
+          if (cacheable && page.tokens > 0) cache.set(key, page, body, 1_800_000);
         }
       }
       changed(headers);
@@ -595,14 +602,16 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       headers.set('X-Agent-Edge', '1');
       headers.set('X-Content-Type-Options', 'nosniff');
       headers.set('X-Markdown-Reduction', page.reduction + '%');
-      const numbers = [page.htmlBytes, page.outBytes, page.tokens, page.reduction];
-      const actor = botFamily(meta.ua ?? '', meta);
-      const detail = page === hit ? 'hit' : 'miss';
-      emit(this.env.AGENT_TELEMETRY, url, 'markdown', actor, detail, numbers);
-      if (meta.mdSuffix) {
-        const requested = new URL(url);
-        requested.pathname = meta.mdSuffix;
-        emit(this.env.AGENT_TELEMETRY, requested, 'md_suffix', actor, detail, numbers);
+      if (page.tokens > 0) {
+        const numbers = [page.htmlBytes, page.outBytes, page.tokens, page.reduction];
+        const actor = botFamily(meta.ua ?? '', meta);
+        const detail = page === hit ? 'hit' : 'miss';
+        emit(this.env.AGENT_TELEMETRY, url, 'markdown', actor, detail, numbers);
+        if (meta.mdSuffix) {
+          const requested = new URL(url);
+          requested.pathname = meta.mdSuffix;
+          emit(this.env.AGENT_TELEMETRY, requested, 'md_suffix', actor, detail, numbers);
+        }
       }
       headers.set('x-markdown-tokens', String(page.tokens));
       void res.body?.cancel().catch(() => {});

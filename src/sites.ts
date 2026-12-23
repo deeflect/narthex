@@ -38,7 +38,7 @@ export interface Site {
   agentsMd?: boolean;
   sitemap: string | false;
   llmsTxt: boolean;
-  llmsFullTxt?: string;
+  llmsFullTxt?: string | false;
   apiCatalog?: CatalogLink[];
   openapi?: boolean;
   mcp?: ServerCard;
