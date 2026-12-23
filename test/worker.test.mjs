@@ -429,3 +429,15 @@ test('Range requests still get the full Markdown representation', async () => {
   assert.equal(res.status, 200);
   assert.match(await res.text(), /# Whole page/);
 });
+test('private paths never come back through a .md twin', async () => {
+  const twin = async (path) => (await rpc({ op: 'fallbackFor', url: base + path, accept: md })).json();
+  assert.equal((await twin('/public.md')).canonical, base + '/public');
+  for (const path of ['/internal.md', '/internal/report.md', '/INTERNAL.md', '/%69nternal.md', '//internal.md', '/x/../internal.md'])
+    assert.deepEqual(await twin(path), {}, path);
+  // A public address that redirects to a private page.
+  for (const path of ['/internal', '/admin'])
+    assert.equal((await wrap({ url: base + path, meta: { mdSuffix: '/old.md' } })).status, 404, path);
+  const plain = await wrap({ url: base + '/internal' });
+  assert.match(plain.headers.get('Content-Type'), /^text\/html/);
+  assert.equal(plain.headers.get('X-Agent-Edge'), null);
+});

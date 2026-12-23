@@ -143,6 +143,16 @@ export default defineConfig({
 
 Narthex normalizes upstream `Accept` to `text/html` so Tiered Caching never caches Markdown for browsers.
 
+### Pages behind Cloudflare Access or a WAF rule
+
+A Worker reads pages from the same zone straight from the origin, past Access and WAF rules. If you protect only some paths of a site, list them in `src/sites.ts`, or a `.md` address can return a page Access would have stopped:
+
+```ts
+'example.com': { privatePaths: ['/internal', '/staff'] },
+```
+
+Each entry is a prefix, so `/internal` also covers `/internal.md` and `/internal/reports`. `/api`, `/admin`, `/auth`, `/account` and `/app` are always left alone. Your origin should still [check the Access token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
+
 ### Verify & inspect
 
 ```sh
