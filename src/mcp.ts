@@ -34,7 +34,7 @@ export function parseRanked(markdown: string, origin: string): { matched: boolea
   const matched = !markdown.includes('\nNo matching sections found.\n');
   const hits: RankedHit[] = [];
   for (const line of markdown.split('\n')) {
-    const linked = /^- \[((?:\\.|[^\]])+)\]\(([^)]+)\)(?: — (.*))?$/.exec(line);
+    const linked = /^- \[((?:\\.|[^\]\\])+)\]\(([^)]+)\)(?: — (.*))?$/.exec(line);
     if (linked) {
       const href = linked[2].startsWith('/') ? origin + linked[2] : linked[2];
       hits.push({
@@ -45,7 +45,7 @@ export function parseRanked(markdown: string, origin: string): { matched: boolea
       });
       continue;
     }
-    const bold = /^- \*\*((?:\\.|[^*])+)\*\*(?: — (.*))?$/.exec(line);
+    const bold = /^- \*\*((?:\\.|[^*\\])+)\*\*(?: — (.*))?$/.exec(line);
     if (bold) {
       hits.push({
         rank: hits.length + 1,
