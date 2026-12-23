@@ -9,7 +9,7 @@ import { convert, rank } from './wasm/engine';
 import { entityScript } from './entities';
 import { runIndexNow } from './indexnow';
 import { parseSitemap } from './sitemap';
-import { botFamily, emit, safeQuery, visit } from './telemetry';
+import { botFamily, emit, safePath, safeQuery, visit } from './telemetry';
 import {
   type RequestMeta,
   headOnly,
@@ -350,6 +350,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     bodyText: string | null,
     corpusText: string | null,
     meta: RequestMeta = {},
+    pageHtml?: { url: string; html: string } | null,
   ): Promise<Response> {
     const url = new URL(reqUrl),
       site = siteFor(url.hostname);
@@ -362,6 +363,9 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       sameSite: (hostname) => siteFor(hostname) === site,
       getCorpus: async () => corpusText ?? (await corpusFor(site, url)),
       fetchHtml: async (target) => {
+        if (pageHtml) {
+          return { url: pageHtml.url, bytes: encoder.encode(pageHtml.html) };
+        }
         let current = target;
         for (let i = 0; i < 4; i++) {
           const res = await fetch(current, {
@@ -371,14 +375,20 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
           });
           if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.has('Location')) {
             void res.body?.cancel().catch(() => {});
-            const next = new URL(res.headers.get('Location')!, current);
+            let next: URL;
+            try {
+              next = new URL(res.headers.get('Location')!, current);
+            } catch {
+              return { error: 'Invalid redirect URL.' };
+            }
             if (
               next.protocol !== 'https:' ||
               next.port ||
               next.username ||
               next.password ||
               siteFor(next.hostname) !== site ||
-              isProtected(next.pathname)
+              isProtected(next.pathname) ||
+              next.pathname.startsWith('/.well-known/')
             )
               return { error: 'Redirect left the public site boundary.' };
             current = next;
@@ -404,7 +414,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
           url,
           'mcp',
           botFamily(meta.ua ?? ''),
-          detail ? tool + ':' + safeQuery(detail) : tool,
+          detail ? tool + ':' + (tool === 'read_page' ? safePath(detail) : safeQuery(detail)) : tool,
         ),
       onFeedback: (message, path) => {
         const fbUrl = new URL(url);
@@ -479,8 +489,8 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       // Covers the HTML fallback too, so a .md URL never becomes an indexable copy.
       if (meta.mdSuffix) {
         headers.set('X-Robots-Tag', 'noindex');
-        const canonLink = `<https://${url.hostname}${url.pathname}>; rel="canonical"`;
-        if (!(headers.get('Link') ?? '').includes(canonLink)) headers.append('Link', canonLink);
+        const canonLink = `<https://${site.host}${url.pathname}>; rel="canonical"`;
+        if (!/\brel\s*=\s*"?canonical"?/i.test(headers.get('Link') ?? '')) headers.append('Link', canonLink);
       }
       url.hash = '';
       const etag = originEtag;

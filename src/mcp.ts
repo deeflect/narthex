@@ -1,3 +1,4 @@
+import { mediaWeights } from './accept';
 import type { Site } from './sites';
 import { convert, rank } from './wasm/engine';
 
@@ -9,7 +10,7 @@ const mdType = 'text/markdown; charset=utf-8';
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
 };
 const baseHeaders = {
   'X-Content-Type-Options': 'nosniff',
@@ -57,32 +58,25 @@ export function parseRanked(markdown: string, origin: string): { matched: boolea
   return { matched: matched && hits.length > 0, hits };
 }
 
-function acceptQuality(header: string | null, target: string): number {
-  if (!header) return 0;
-  let best = 0;
-  for (const part of header.toLowerCase().split(',')) {
-    const [media, ...params] = part.trim().split(';').map((s) => s.trim());
-    if (media !== target) continue;
-    let q = 1;
-    for (const p of params) {
-      if (!p.startsWith('q=')) continue;
-      const n = Number.parseFloat(p.slice(2));
-      if (Number.isFinite(n)) q = Math.max(0, Math.min(1, n));
-    }
-    if (q > best) best = q;
-  }
-  return best;
-}
-
 function prefersJson(accept: string | null, defaultJson: boolean): boolean {
-  const jq = acceptQuality(accept, 'application/json');
-  const mq = acceptQuality(accept, 'text/markdown');
-  if (jq === mq) return defaultJson;
-  return jq > mq;
+  const weights = mediaWeights(accept, ['application/json', 'text/markdown', 'text/*', '*/*']);
+  const jq = weights.get('application/json');
+  const mq = weights.get('text/markdown');
+  const fallback = weights.get('*/*') ?? 0;
+  const jsonScore = jq ?? fallback;
+  const mdScore = mq ?? weights.get('text/*') ?? fallback;
+  if (jq === 0 && mdScore > 0) return false;
+  if (mq === 0 && jsonScore > 0) return true;
+  if (jsonScore === mdScore) return defaultJson;
+  return jsonScore > mdScore;
 }
 
 function escapeMd(s: string) {
   return s.replace(/[[\]()*_<>!\\`]/g, '\\$&');
+}
+
+function safeMdUrl(url: string) {
+  return url.replace(/[()<>\\\s]/g, (c) => encodeURIComponent(c));
 }
 
 function formatAnswerMd(query: string, matched: boolean, hits: RankedHit[], host: string): string {
@@ -92,13 +86,19 @@ function formatAnswerMd(query: string, matched: boolean, hits: RankedHit[], host
       `No directly matching sections found on ${host}.\n` +
       (hits.length
         ? '\n## Suggested pages\n\n' +
-          hits.map((h) => `- [${escapeMd(h.name)}](${h.url})${h.description ? ' — ' + h.description : ''}`).join('\n') +
+          hits
+            .map(
+              (h) =>
+                `- [${escapeMd(h.name)}](${safeMdUrl(h.url)})${h.description ? ' — ' + escapeMd(h.description) : ''}`,
+            )
+            .join('\n') +
           '\n'
         : '')
     );
   }
   const lines = hits.map(
-    (h) => `${h.rank}. **${escapeMd(h.name)}** — ${h.description || h.url} ([Source](${h.url}))`,
+    (h) =>
+      `${h.rank}. **${escapeMd(h.name)}** — ${escapeMd(h.description || h.url)} ([Source](${safeMdUrl(h.url)}))`,
   );
   return `# Answer for: "${escapeMd(query)}"\n\n${lines.join('\n')}\n`;
 }
@@ -148,14 +148,16 @@ export async function handleAsk(opts: {
         headers: { ...baseHeaders, 'Content-Type': jsonType },
       });
     try {
-      const parsed = JSON.parse(opts.bodyText) as { query?: { text?: string } | string; question?: string };
+      const parsed = JSON.parse(opts.bodyText) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('object');
+      const obj = parsed as { query?: { text?: string } | string; question?: string };
       const raw =
-        typeof parsed.query === 'string'
-          ? parsed.query
-          : typeof parsed.query?.text === 'string'
-            ? parsed.query.text
-            : typeof parsed.question === 'string'
-              ? parsed.question
+        typeof obj.query === 'string'
+          ? obj.query
+          : obj.query && typeof obj.query === 'object' && typeof obj.query.text === 'string'
+            ? obj.query.text
+            : typeof obj.question === 'string'
+              ? obj.question
               : '';
       query = raw.trim();
     } catch {
@@ -180,7 +182,7 @@ export async function handleAsk(opts: {
   }
   if (query.length > 2048) {
     const err = wantJson ? JSON.stringify({ error: 'Query exceeds 2048 characters.' }) : 'Query exceeds 2048 characters.';
-    return new Response(err, { status: 400, headers });
+    return new Response(opts.method === 'HEAD' ? null : err, { status: 400, headers });
   }
   opts.onAsk(query);
   const corpus = await opts.getCorpus();
@@ -285,7 +287,7 @@ export async function handleMcp(opts: {
 }): Promise<Response> {
   if (opts.method === 'OPTIONS') return new Response(null, { status: 204, headers: baseHeaders });
   if (opts.method !== 'POST')
-    return new Response('Method Not Allowed', {
+    return new Response(opts.method === 'HEAD' ? null : 'Method Not Allowed', {
       status: 405,
       headers: { ...baseHeaders, Allow: 'POST, OPTIONS' },
     });
@@ -297,12 +299,21 @@ export async function handleMcp(opts: {
   } catch {
     return rpcJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
   }
-  if (!req || typeof req !== 'object' || Array.isArray(req))
+  if (
+    !req ||
+    typeof req !== 'object' ||
+    Array.isArray(req) ||
+    req.jsonrpc !== '2.0' ||
+    typeof req.method !== 'string' ||
+    !req.method
+  )
     return rpcJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
 
-  const method = typeof req.method === 'string' ? req.method : '';
-  if (!('id' in req) && method) return new Response(null, { status: 202, headers: baseHeaders });
-  const id = req.id ?? null;
+  const method = req.method;
+  if (!('id' in req)) return new Response(null, { status: 202, headers: baseHeaders });
+  const id = req.id;
+  if (id !== null && typeof id !== 'string' && typeof id !== 'number')
+    return rpcJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request id' } }, 400);
 
   if (method === 'initialize') {
     return rpcJson({
@@ -319,12 +330,16 @@ export async function handleMcp(opts: {
   if (method === 'tools/list') return rpcJson({ jsonrpc: '2.0', id, result: { tools: mcpTools } });
 
   if (method === 'tools/call') {
+    if (req.params !== undefined && (!req.params || typeof req.params !== 'object' || Array.isArray(req.params)))
+      return rpcJson({ jsonrpc: '2.0', id, error: { code: -32602, message: 'params must be an object.' } });
     const params = req.params ?? {};
     const tool = typeof params.name === 'string' ? params.name : '';
-    const args = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<
-      string,
-      unknown
-    >;
+    if (
+      params.arguments !== undefined &&
+      (!params.arguments || typeof params.arguments !== 'object' || Array.isArray(params.arguments))
+    )
+      return rpcJson({ jsonrpc: '2.0', id, error: { code: -32602, message: 'arguments must be an object.' } });
+    const args = (params.arguments ?? {}) as Record<string, unknown>;
 
     if (tool === 'search_site') {
       const query = typeof args.query === 'string' ? args.query.trim() : '';
@@ -443,7 +458,7 @@ export async function handleMcp(opts: {
       });
     }
 
-    return rpcJson({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unknown tool: ' + tool } });
+    return rpcJson({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool: ' + tool } });
   }
 
   return rpcJson({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } });

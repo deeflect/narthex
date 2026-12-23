@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({
   options: {
     domain: { type: 'string' },
     name: { type: 'string' },
+    zone: { type: 'string' },
     mcp: { type: 'boolean', default: true },
     ask: { type: 'boolean', default: true },
     poppy: { type: 'boolean', default: true },
@@ -26,6 +28,7 @@ if (values.help || !values.domain) {
       'Options:',
       '  --domain <host>      Public hostname to register (required)',
       '  --name <label>       Display name for poppy.json and /agents.md',
+      '  --zone <apex>        Cloudflare apex zone for --zone-route (defaults to last 2 labels)',
       '  --no-mcp             Disable built-in edge /.well-known/mcp server',
       '  --no-ask             Disable NLWeb /.well-known/ask endpoint',
       '  --no-poppy           Disable /.well-known/poppy.json manifest',
@@ -46,8 +49,12 @@ const host = values.domain
 if (!/^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/.test(host)) {
   throw new Error('Invalid domain: ' + values.domain);
 }
+const zone = (values.zone ?? host.split('.').slice(-2).join('.')).trim().toLowerCase();
+if (!/^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/.test(zone)) {
+  throw new Error('Invalid zone: ' + zone);
+}
 
-const root = process.cwd();
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sitesPath = resolve(root, 'src/sites.ts');
 let sitesSrc = readFileSync(sitesPath, 'utf8');
 
@@ -62,17 +69,14 @@ if (!sitesSrc.includes(`'${host}'`)) {
   opts.push('    ard: true,');
 
   const overrideEntry = `  '${host}': {\n${opts.join('\n')}\n  },\n`;
-  if (/const overrides: Record<string, Partial<Site>> = \{\n/.test(sitesSrc)) {
-    sitesSrc = sitesSrc.replace(
-      'const overrides: Record<string, Partial<Site>> = {\n',
-      'const overrides: Record<string, Partial<Site>> = {\n' + overrideEntry,
-    );
+  const overridesAnchor = 'const overrides: Record<string, Partial<Site>> = {\n';
+  if (!sitesSrc.includes(overridesAnchor)) {
+    throw new Error('Could not find overrides table in src/sites.ts');
   }
-  if (/export const hosts = \[\n/.test(sitesSrc)) {
-    sitesSrc = sitesSrc.replace(
-      'export const hosts = [\n',
-      `export const hosts = [\n  '${host}',\n`,
-    );
+  sitesSrc = sitesSrc.replace(overridesAnchor, overridesAnchor + overrideEntry);
+  const hostsAnchor = 'export const hosts = [\n';
+  if (sitesSrc.includes(hostsAnchor)) {
+    sitesSrc = sitesSrc.replace(hostsAnchor, `${hostsAnchor}  '${host}',\n`);
   }
   writeFileSync(sitesPath, sitesSrc);
   console.log('Registered ' + host + ' in src/sites.ts');
@@ -80,31 +84,39 @@ if (!sitesSrc.includes(`'${host}'`)) {
   console.log(host + ' is already registered in src/sites.ts');
 }
 
+const exampleCf = resolve(root, 'cloudflare.config.example.ts');
 const configPath = resolve(root, 'cloudflare.config.ts');
-if (!existsSync(configPath)) {
-  const triggersLine = values['zone-route']
-    ? `    triggers: [triggers.fetch({ pattern: '${host}/*', zone: '${host}' })],\n`
-    : '    triggers: [],\n';
+if (existsSync(exampleCf) && !existsSync(configPath)) {
+  const triggerLine = values['zone-route']
+    ? `      triggers.fetch({ pattern: '${host}/*', zone: '${zone}' }),`
+    : "      // triggers.fetch({ pattern: 'example.com/*', zone: 'example.com' }),";
   const cfg = [
     "import { defineConfig, triggers } from 'cf/config';",
     '',
     'export default defineConfig({',
     '  worker: {',
     "    name: 'narthex',",
-    "    main: 'src/index.ts',",
-    "    compatibilityDate: '2026-04-01',",
-    triggersLine.trimEnd(),
+    "    entrypoint: './src/index.ts',",
+    "    compatibilityDate: '2026-12-01',",
+    '    workersDev: false,',
+    '    previewUrls: false,',
+    '    observability: { enabled: true, headSamplingRate: 0.1 },',
+    '    triggers: [',
+    triggerLine,
+    '    ],',
     '  },',
     '});',
     '',
   ].join('\n');
   writeFileSync(configPath, cfg);
   console.log('Wrote cloudflare.config.ts (prebuilt WASM included — no Rust required).');
+} else if (!existsSync(exampleCf)) {
+  console.log('Edit wrangler.jsonc (or wrangler.example.jsonc) to add routes for ' + host + '.');
 } else {
   console.log('Kept existing cloudflare.config.ts');
 }
 
 console.log('\nNext steps (no Rust toolchain needed):');
 console.log('  1. npm test');
-console.log('  2. cf auth login && cf deploy');
+console.log('  2. cf auth login && cf deploy   # or: npx wrangler deploy');
 console.log('  3. npm run verify:fleet -- --domains ' + host + ' --scan');

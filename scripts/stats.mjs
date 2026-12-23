@@ -41,7 +41,7 @@ const reports = [
       " AND blob2 IN ('mcp', 'mcp_feedback') GROUP BY host, kind, actor, detail ORDER BY events DESC LIMIT 30",
   ],
   [
-    'AI bot 404 recovery & crawl waste (top missing paths)',
+    '404 recovery & crawl waste (top missing paths)',
     'SELECT blob1 AS host, blob3 AS actor, blob4 AS path, ' +
       count +
       ' ' +

@@ -12,7 +12,15 @@ export const exampleSites: Record<string, Partial<Site>> = {
     mdSuffix: true,
     linkHeaders: true,
     contentSignal: 'ai-train=yes, search=yes, ai-input=yes',
-    // Optional: MCP Server Card (/.well-known/mcp/server-card.json)
+    // Optional: built-in edge Streamable HTTP MCP (/.well-known/mcp + auto server-card)
+    // edgeMcp: true,
+    // Optional: NLWeb-compatible grounded Q&A (/.well-known/ask)
+    // ask: true,
+    // Optional: Personal Agent Protocol v1.0 (/.well-known/poppy.json)
+    // poppy: true,
+    // Optional: auto-generated /agents.md guide
+    // agentsMd: true,
+    // Optional: custom external MCP Server Card (/.well-known/mcp/server-card.json)
     // mcp: {
     //   serverInfo: { name: 'example-mcp', version: '1.0.0' },
     //   description: 'Query Example data over Streamable HTTP.',

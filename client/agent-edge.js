@@ -163,15 +163,55 @@ export async function withAgentEdge(request, env, next, opts = {}) {
         return '';
     };
     if (url.pathname === '/.well-known/mcp' && edge.mcp) {
+        if (request.method === 'POST' && request.bodyUsed)
+            return next(request);
         const bodyText = request.method === 'POST' ? await limitedText(request.clone(), 65536) : '';
-        const res = await edge.mcp(url.href, request.method, bodyText, request.method === 'POST' ? await corpus() : '', meta);
+        let needsCorpus = false;
+        let pageHtml = null;
+        if (request.method === 'POST' && bodyText) {
+            try {
+                const rpc = JSON.parse(bodyText);
+                if (rpc?.method === 'tools/call' && rpc.params?.name === 'search_site')
+                    needsCorpus = true;
+                if (rpc?.method === 'tools/call' && rpc.params?.name === 'read_page' && typeof rpc.params.arguments?.path === 'string') {
+                    const raw = rpc.params.arguments.path.trim();
+                    const target = raw.startsWith('http://') || raw.startsWith('https://')
+                        ? new URL(raw)
+                        : new URL(raw.startsWith('/') ? raw : '/' + raw, url.origin);
+                    if (target.origin === url.origin &&
+                        !target.username &&
+                        !target.password &&
+                        !target.pathname.startsWith('/.well-known/') &&
+                        !/^\/(?:api|admin|auth|account|app)(?:\/|$)/i.test(target.pathname)) {
+                        const localHandler = env.ASSETS
+                            ? async (r) => {
+                                const res = await next(r);
+                                if (res.status !== 404)
+                                    return res;
+                                void res.body?.cancel().catch(() => { });
+                                return env.ASSETS.fetch(r);
+                            }
+                            : next;
+                        const html = await publicText(localHandler, url, target.pathname + target.search, /^text\/html\b/i);
+                        if (html !== null)
+                            pageHtml = { url: target.href, html };
+                    }
+                }
+            }
+            catch {
+                /* Invalid JSON is handled by edge.mcp. */
+            }
+        }
+        const res = await edge.mcp(url.href, request.method, bodyText, needsCorpus ? await corpus() : null, meta, pageHtml);
         if (res.status !== 404)
             return res;
     }
     if (url.pathname === '/.well-known/ask' && edge.ask) {
+        if (request.method === 'POST' && request.bodyUsed)
+            return next(request);
         const bodyText = request.method === 'POST' ? await limitedText(request.clone(), 16384) : '';
         const hasQuery = request.method === 'POST' || Boolean(url.searchParams.get('q')?.trim() || url.searchParams.get('query')?.trim());
-        const res = await edge.ask(url.href, request.method, request.headers.get('Accept'), bodyText, hasQuery ? await corpus() : '', meta);
+        const res = await edge.ask(url.href, request.method, request.headers.get('Accept'), bodyText, hasQuery ? await corpus() : null, meta);
         if (res.status !== 404)
             return res;
     }

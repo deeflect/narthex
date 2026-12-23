@@ -21,32 +21,22 @@ async function probe(url, init = {}) {
 }
 async function wellKnown(origin, site) {
   const checks = [
-    [site?.apiCatalog, 'api-catalog', 'application/linkset+json'],
-    [site?.mcp || site?.edgeMcp, 'mcp/server-card.json', 'application/json'],
-    [site?.poppy, 'poppy.json', 'application/json'],
-    [site?.skills, 'agent-skills/index.json', 'application/json'],
-    [site?.ard, 'ai-catalog.json', 'application/json'],
-    [site?.openapi, 'openapi.json', 'application/json'],
-    [site?.webMcp, 'webmcp.js', 'javascript'],
+    [site?.apiCatalog, 'api-catalog', 'application/linkset+json', (b) => Boolean(b?.linkset?.length)],
+    [site?.mcp || site?.edgeMcp, 'mcp/server-card.json', 'application/json', (b) => Boolean(b?.serverInfo?.name || b?.name)],
+    [site?.poppy, 'poppy.json', 'application/json', (b) => b?.protocol_version === '1.0' && Boolean(b?.organization?.domain)],
+    [site?.skills, 'agent-skills/index.json', 'application/json', (b) => Boolean(b?.skills?.length)],
+    [site?.ard, 'ai-catalog.json', 'application/json', (b) => Boolean(b?.entries?.length)],
+    [site?.openapi, 'openapi.json', 'application/json', (b) => Boolean(b?.openapi)],
+    [site?.webMcp, 'webmcp.js', 'javascript', null],
   ].filter(([flag]) => flag);
   if (!checks.length) return '—';
   const ok = await Promise.all(
-    checks.map(async ([, path, type]) => {
+    checks.map(async ([, path, type, valid]) => {
       const res = await probe(origin + '/.well-known/' + path);
       if (!res?.ok || !res.headers.get('content-type')?.includes(type)) return false;
       if (type === 'javascript') return (await res.text()).includes('registerTool');
       const body = await res.json().catch(() => null);
-      return (
-        !!body &&
-        !!(
-          body.linkset?.length ||
-          body.serverInfo?.name ||
-          body.protocol_version === '1.0' ||
-          body.skills?.length ||
-          body.entries?.length ||
-          body.openapi
-        )
-      );
+      return valid(body);
     }),
   );
   return ok.filter(Boolean).length + '/' + ok.length;

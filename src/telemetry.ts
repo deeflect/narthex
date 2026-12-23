@@ -76,7 +76,7 @@ export function safeQuery(query: string) {
     .join(' ')
     .slice(0, 120);
 }
-function safePath(path: string) {
+export function safePath(path: string) {
   if (
     /^\/(?:\.well-known\/(?:search|ask|mcp|poppy\.json|api-catalog|ai-catalog\.json|openapi\.json|webmcp\.js|oauth-authorization-server|oauth-protected-resource|mcp\/server-card(?:\.json)?|agent-skills\/index\.json)|mcp\/server-card|agents\.md|robots\.txt|llms(?:-full)?\.txt)$/.test(
       path,

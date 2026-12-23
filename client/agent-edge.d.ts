@@ -1,5 +1,5 @@
-export declare function limitedBytes(res: Request | Response, maxBytes?: number): Promise<Uint8Array<ArrayBuffer>>;
-export declare function limitedText(res: Request | Response, maxBytes?: number): Promise<string>;
+export declare function limitedBytes(res: Request | Response, maxBytes?: number): Promise<Uint8Array<ArrayBuffer> | null>;
+export declare function limitedText(res: Request | Response, maxBytes?: number): Promise<string | null>;
 export interface RequestMeta {
     ua?: string | null;
     referer?: string | null;
@@ -10,7 +10,10 @@ export interface AgentEdgeBinding {
     wellKnown(url: string, meta?: RequestMeta): Promise<Response | null>;
     search(url: string, corpus: string | null, meta?: RequestMeta): Promise<Response>;
     ask?(url: string, method: string, accept: string | null, bodyText: string | null, corpus: string | null, meta?: RequestMeta): Promise<Response>;
-    mcp?(url: string, method: string, bodyText: string | null, corpus: string | null, meta?: RequestMeta): Promise<Response>;
+    mcp?(url: string, method: string, bodyText: string | null, corpus: string | null, meta?: RequestMeta, pageHtml?: {
+        url: string;
+        html: string;
+    } | null): Promise<Response>;
     wrap(url: string, accept: string | null, method: string, response: Response, meta?: RequestMeta): Promise<Response>;
     fallbackFor(url: string, accept: string | null): Promise<{
         canonical?: string;
@@ -28,9 +31,9 @@ interface SiteEnv {
 }
 type Handler = (request: Request) => Promise<Response>;
 export declare function requestMeta(req: Request): {
-    ua: string;
-    referer: string;
-    ifNoneMatch: string;
+    ua: string | null;
+    referer: string | null;
+    ifNoneMatch: string | null;
 };
 export declare function privateResponse(req: Request, res: Response): Response;
 export declare function recover404(request: Request, original: Response, edge: AgentEdgeBinding, next: Handler, corpus: () => Promise<string | null>, publicSource?: Handler): Promise<Response>;

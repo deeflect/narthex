@@ -1,6 +1,6 @@
 {
   "name": "narthex-setup",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Configure, deploy, and verify Narthex on Cloudflare Workers for one or more domains without needing Rust.",
   "author": {
     "name": "Deeflect",

@@ -32,16 +32,23 @@ function quality(params: string[]): number | undefined {
   return weight ?? 1;
 }
 
-export function acceptsMarkdown(value: string | null): boolean {
-  if (!value) return false;
+export function mediaWeights(value: string | null, targets: readonly string[]): Map<string, number> {
   const weights = new Map<string, number>();
+  if (!value) return weights;
+  const set = new Set(targets);
   for (const range of split(value, ',')) {
     const [media, ...params] = split(range, ';');
     const type = media?.trim().toLowerCase();
-    if (!['text/markdown', 'text/html', 'text/*', '*/*'].includes(type)) continue;
+    if (!type || !set.has(type)) continue;
     const q = quality(params);
     if (q !== undefined) weights.set(type, Math.max(weights.get(type) ?? 0, q));
   }
+  return weights;
+}
+
+export function acceptsMarkdown(value: string | null): boolean {
+  if (!value) return false;
+  const weights = mediaWeights(value, ['text/markdown', 'text/html', 'text/*', '*/*']);
   const markdown = weights.get('text/markdown') ?? 0;
   const html = weights.get('text/html') ?? weights.get('text/*') ?? weights.get('*/*') ?? 0;
   return markdown > 0 && markdown >= html;

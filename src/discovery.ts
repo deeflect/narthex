@@ -21,11 +21,13 @@ export function mcpCard(site: Site) {
   return {
     version: '1.0',
     protocolVersion: '2025-06-18',
+    name: site.host,
     serverInfo: { name: site.host, version: '1.0.0' },
     title: site.name ?? site.host,
     description: 'Search and read public pages on ' + site.host + ' as Markdown, or send agent feedback.',
     url: endpoint,
     transport: { type: 'streamable-http', endpoint },
+    remotes: [{ type: 'streamable-http', url: endpoint, supportedProtocolVersions: ['2025-06-18'] }],
     authentication: { required: false },
     capabilities: { tools: { listChanged: false } },
   };
@@ -197,7 +199,7 @@ function poppy(site: Site) {
   const origin = 'https://' + site.host;
   const apis: { type: string; url: string; description: string }[] = [];
   const card = mcpCard(site);
-  if (card && card.url.startsWith('https://')) {
+  if (card && card.transport.type === 'streamable-http' && card.url.startsWith('https://')) {
     apis.push({ type: 'mcp', url: card.url, description: card.description });
   }
   if (site.openapi) {
