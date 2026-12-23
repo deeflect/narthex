@@ -22,7 +22,8 @@ async function probe(url, init = {}) {
 async function wellKnown(origin, site) {
   const checks = [
     [site?.apiCatalog, 'api-catalog', 'application/linkset+json'],
-    [site?.mcp, 'mcp/server-card.json', 'application/json'],
+    [site?.mcp || site?.edgeMcp, 'mcp/server-card.json', 'application/json'],
+    [site?.poppy, 'poppy.json', 'application/json'],
     [site?.skills, 'agent-skills/index.json', 'application/json'],
     [site?.ard, 'ai-catalog.json', 'application/json'],
     [site?.openapi, 'openapi.json', 'application/json'],
@@ -40,6 +41,7 @@ async function wellKnown(origin, site) {
         !!(
           body.linkset?.length ||
           body.serverInfo?.name ||
+          body.protocol_version === '1.0' ||
           body.skills?.length ||
           body.entries?.length ||
           body.openapi

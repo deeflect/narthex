@@ -10,6 +10,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
+    "init": "node scripts/init.mjs",
     "build:wasm": "node scripts/build-wasm.mjs",
     "check": "tsc --noEmit",
     "test": "npm run check && node --test test/*.test.mjs",

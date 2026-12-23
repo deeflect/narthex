@@ -1,7 +1,8 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { acceptsMarkdown } from './accept';
 import { Lru } from './cache';
-import { discover, links, searchMeta, searchPath, sha256 } from './discovery';
+import { agentsMd, discover, links, mcpCard, searchMeta, searchPath, sha256 } from './discovery';
+import { askPath, handleAsk, handleMcp, mcpPath } from './mcp';
 import { siteFor, type Site } from './sites';
 import { convert, rank } from './wasm/engine';
 
@@ -287,7 +288,20 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
   async wellKnown(reqUrl: string, meta: RequestMeta = {}): Promise<Response | null> {
     const url = new URL(reqUrl),
       site = siteFor(url.hostname);
-    if (!site || !url.pathname.startsWith('/.well-known/')) return null;
+    if (!site) return null;
+    if (url.pathname === '/agents.md' && site.agentsMd) {
+      emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), 'agents_md');
+      return agentsMd(site);
+    }
+    if (url.pathname === '/mcp/server-card' && mcpCard(site)) {
+      const card = await discover(site, '/.well-known/mcp/server-card.json');
+      if (card) {
+        card.headers.set('X-Content-Type-Options', 'nosniff');
+        emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), 'mcp');
+      }
+      return card;
+    }
+    if (!url.pathname.startsWith('/.well-known/')) return null;
     const res = await discover(site, url.pathname);
     if (res) {
       res.headers.set('X-Content-Type-Options', 'nosniff');
@@ -299,6 +313,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
               'api-catalog': 'api-catalog',
               'openapi.json': 'api-catalog',
               'ai-catalog.json': 'ard',
+              'poppy.json': 'poppy',
               'webmcp.js': 'webmcp',
               mcp: 'mcp',
               'agent-skills': 'skills',
@@ -307,6 +322,96 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       if (detail) emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), detail);
     }
     return res;
+  }
+  async ask(
+    reqUrl: string,
+    method: string,
+    acceptHeader: string | null,
+    bodyText: string | null,
+    corpusText: string | null,
+    meta: RequestMeta = {},
+  ): Promise<Response> {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (!site || !(site.ask || site.edgeMcp) || url.pathname !== askPath) return new Response(null, { status: 404 });
+    return handleAsk({
+      site,
+      url,
+      method,
+      accept: acceptHeader,
+      bodyText,
+      getCorpus: async () => corpusText ?? (await corpusFor(site, url)),
+      onAsk: (q) => emit(this.env.AGENT_TELEMETRY, url, 'ask', botFamily(meta.ua ?? ''), safeQuery(q)),
+    });
+  }
+  async mcp(
+    reqUrl: string,
+    method: string,
+    bodyText: string | null,
+    corpusText: string | null,
+    meta: RequestMeta = {},
+  ): Promise<Response> {
+    const url = new URL(reqUrl),
+      site = siteFor(url.hostname);
+    if (!site?.edgeMcp || url.pathname !== mcpPath) return new Response(null, { status: 404 });
+    return handleMcp({
+      site,
+      method,
+      bodyText,
+      isProtected,
+      sameSite: (hostname) => siteFor(hostname) === site,
+      getCorpus: async () => corpusText ?? (await corpusFor(site, url)),
+      fetchHtml: async (target) => {
+        let current = target;
+        for (let i = 0; i < 4; i++) {
+          const res = await fetch(current, {
+            redirect: 'manual',
+            headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.has('Location')) {
+            void res.body?.cancel().catch(() => {});
+            const next = new URL(res.headers.get('Location')!, current);
+            if (
+              next.protocol !== 'https:' ||
+              next.port ||
+              next.username ||
+              next.password ||
+              siteFor(next.hostname) !== site ||
+              isProtected(next.pathname)
+            )
+              return { error: 'Redirect left the public site boundary.' };
+            current = next;
+            continue;
+          }
+          if (!res.ok) {
+            void res.body?.cancel().catch(() => {});
+            return { error: 'Origin returned HTTP ' + res.status + '.' };
+          }
+          if (mime(res) !== 'text/html') {
+            void res.body?.cancel().catch(() => {});
+            return { error: 'Target is not an HTML page.' };
+          }
+          const bytes = await limitedBytes(res);
+          if (bytes === null) return { error: 'Page exceeds the 2 MiB size limit.' };
+          return { url: current.href, bytes };
+        }
+        return { error: 'Too many redirects.' };
+      },
+      onTool: (tool, detail) =>
+        emit(
+          this.env.AGENT_TELEMETRY,
+          url,
+          'mcp',
+          botFamily(meta.ua ?? ''),
+          detail ? tool + ':' + safeQuery(detail) : tool,
+        ),
+      onFeedback: (message, path) => {
+        const fbUrl = new URL(url);
+        if (path && path.startsWith('/')) fbUrl.pathname = path;
+        emit(this.env.AGENT_TELEMETRY, fbUrl, 'mcp_feedback', botFamily(meta.ua ?? ''), safeQuery(message));
+      },
+    });
   }
   async search(reqUrl: string, corpusText: string | null, meta: RequestMeta = {}): Promise<Response> {
     const url = new URL(reqUrl),
@@ -372,7 +477,11 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     const originLastModified = res.headers.get('Last-Modified');
     if (!immutable && site.markdown && acceptsMarkdown(acceptHeader)) {
       // Covers the HTML fallback too, so a .md URL never becomes an indexable copy.
-      if (meta.mdSuffix) headers.set('X-Robots-Tag', 'noindex');
+      if (meta.mdSuffix) {
+        headers.set('X-Robots-Tag', 'noindex');
+        const canonLink = `<https://${url.hostname}${url.pathname}>; rel="canonical"`;
+        if (!(headers.get('Link') ?? '').includes(canonLink)) headers.append('Link', canonLink);
+      }
       url.hash = '';
       const etag = originEtag;
       let mdEtag = derivedEtag(etag, 'md');
@@ -631,7 +740,23 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url),
       site = siteFor(url.hostname);
-    if (!site || !['GET', 'HEAD'].includes(request.method)) return fetch(request);
+    if (!site) return fetch(request);
+    if (url.pathname === mcpPath && site.edgeMcp) {
+      const bodyText = request.method === 'POST' ? await limitedText(request, 65536) : '';
+      return this.mcp(request.url, request.method, bodyText, null, requestMeta(request));
+    }
+    if (url.pathname === askPath && (site.ask || site.edgeMcp)) {
+      const bodyText = request.method === 'POST' ? await limitedText(request, 16384) : '';
+      return this.ask(
+        request.url,
+        request.method,
+        request.headers.get('Accept'),
+        bodyText,
+        null,
+        requestMeta(request),
+      );
+    }
+    if (!['GET', 'HEAD'].includes(request.method)) return fetch(request);
     if (isProtected(url.pathname)) return fetch(request);
     if ((site.publicOnly || url.pathname === '/index.md') &&
         (request.headers.has('Cookie') || request.headers.has('Authorization')))

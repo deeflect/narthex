@@ -149,15 +149,9 @@ export function headOnly(res) {
 }
 export async function withAgentEdge(request, env, next, opts = {}) {
     const edge = env.AGENT_EDGE;
-    if (!edge || !['GET', 'HEAD'].includes(request.method))
+    if (!edge)
         return next(request);
     const url = new URL(request.url);
-    if (request.method === 'HEAD' && (url.pathname === '/.well-known/search' || url.pathname === '/llms.txt')) {
-        const get = new Request(request, { method: 'GET' });
-        return headOnly(await withAgentEdge(get, env, next, opts));
-    }
-    if (!url.pathname.startsWith('/.well-known/') && staticAssetExt.test(url.pathname))
-        return next(request);
     const meta = requestMeta(request);
     const corpus = async () => {
         const handler = env.ASSETS ? env.ASSETS.fetch.bind(env.ASSETS) : next;
@@ -168,6 +162,32 @@ export async function withAgentEdge(request, env, next, opts = {}) {
         }
         return '';
     };
+    if (url.pathname === '/.well-known/mcp' && edge.mcp) {
+        const bodyText = request.method === 'POST' ? await limitedText(request.clone(), 65536) : '';
+        const res = await edge.mcp(url.href, request.method, bodyText, request.method === 'POST' ? await corpus() : '', meta);
+        if (res.status !== 404)
+            return res;
+    }
+    if (url.pathname === '/.well-known/ask' && edge.ask) {
+        const bodyText = request.method === 'POST' ? await limitedText(request.clone(), 16384) : '';
+        const hasQuery = request.method === 'POST' || Boolean(url.searchParams.get('q')?.trim() || url.searchParams.get('query')?.trim());
+        const res = await edge.ask(url.href, request.method, request.headers.get('Accept'), bodyText, hasQuery ? await corpus() : '', meta);
+        if (res.status !== 404)
+            return res;
+    }
+    if (!['GET', 'HEAD'].includes(request.method))
+        return next(request);
+    if (request.method === 'HEAD' && (url.pathname === '/.well-known/search' || url.pathname === '/llms.txt')) {
+        const get = new Request(request, { method: 'GET' });
+        return headOnly(await withAgentEdge(get, env, next, opts));
+    }
+    if (!url.pathname.startsWith('/.well-known/') && staticAssetExt.test(url.pathname))
+        return next(request);
+    if (url.pathname === '/agents.md' || url.pathname === '/mcp/server-card') {
+        const known = await edge.wellKnown(url.href, meta);
+        if (known)
+            return request.method === 'HEAD' ? new Response(null, known) : known;
+    }
     if (url.pathname.startsWith('/.well-known/')) {
         const known = await edge.wellKnown(url.href, meta);
         if (known)

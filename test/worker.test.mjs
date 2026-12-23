@@ -86,10 +86,17 @@ before(async () => {
           outboundService: {
             type: 'fetcher',
             // An origin that honours Range, so a forwarded Range header would truncate the page.
-            handler: (req) =>
-              req.headers.has('Range')
+            handler: (req) => {
+              const p = new URL(req.url).pathname;
+              if (p === '/llms.txt')
+                return new Response('- [Apples](/fruit): Orchard', { headers: { 'Content-Type': 'text/plain' } });
+              if (p.endsWith('.md')) return new Response(null, { status: 404 });
+              return req.headers.has('Range')
                 ? new Response('<html', { status: 206, headers: { 'Content-Type': 'text/html' } })
-                : new Response('<html><body><h1>Whole page</h1></body></html>', { headers: { 'Content-Type': 'text/html' } }),
+                : new Response('<html><body><h1>Whole page</h1></body></html>', {
+                    headers: { 'Content-Type': 'text/html' },
+                  });
+            },
           },
         },
       },
@@ -428,4 +435,63 @@ test('Range requests still get the full Markdown representation', async () => {
   const res = await worker.fetch(base + '/ranged', { headers: { Accept: md, Range: 'bytes=0-4' } });
   assert.equal(res.status, 200);
   assert.match(await res.text(), /# Whole page/);
+});
+test('edge MCP, NLWeb /ask, poppy.json, /agents.md, and .md canonical Link header', async () => {
+  const worker = await mf.getWorker('agent-edge');
+  const mcpUrl = base + '/.well-known/mcp';
+  const post = (body) =>
+    worker.fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'ClaudeCode/1.0' },
+      body: JSON.stringify(body),
+    });
+
+  const init = await (await post({ jsonrpc: '2.0', id: 1, method: 'initialize' })).json();
+  assert.equal(init.result.serverInfo.name, 'Example');
+  const list = await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json();
+  assert.deepEqual(
+    list.result.tools.map((t) => t.name),
+    ['search_site', 'read_page', 'send_feedback'],
+  );
+  const searched = await (
+    await post({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'search_site', arguments: { query: 'apples' } },
+    })
+  ).json();
+  assert.equal(searched.result.structuredContent.matched, true);
+
+  const blocked = await (
+    await post({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'read_page', arguments: { path: 'https://evil.example/secret' } },
+    })
+  ).json();
+  assert.equal(blocked.result.isError, true);
+
+  const askRes = await worker.fetch(base + '/.well-known/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: { text: 'apples' } }),
+  });
+  const askJson = await askRes.json();
+  assert.equal(askJson._meta.version, '0.55');
+  assert.equal(askJson._meta.outcome, 'answered');
+
+  const poppy = await (await worker.fetch(base + '/.well-known/poppy.json')).json();
+  assert.equal(poppy.protocol_version, '1.0');
+  assert.equal(poppy.organization.domain, 'example.com');
+  assert.equal(poppy.apis[0].url, 'https://example.com/.well-known/mcp');
+
+  const agents = await worker.fetch(base + '/agents.md');
+  assert.equal(agents.status, 200);
+  assert.match(await agents.text(), /\/\.well-known\/mcp/);
+
+  const twin = await worker.fetch(base + '/docs.md');
+  assert.equal(twin.headers.get('X-Robots-Tag'), 'noindex');
+  assert.match(twin.headers.get('Link') ?? '', /<https:\/\/example\.com\/docs>; rel="canonical"/);
 });

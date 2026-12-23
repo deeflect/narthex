@@ -4,7 +4,7 @@ const staticAssetExt =
 const nonPage404Ext =
   /\.(?:php|env|bak|sql|yml|yaml|toml|ini|log|txt|xml|json|js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|webmanifest|ics)$/i;
 // Use a clone for conversions so oversized or unsupported pages can pass through intact.
-export async function limitedBytes(res: Response, maxBytes = 2 * 1024 * 1024) {
+export async function limitedBytes(res: Request | Response, maxBytes = 2 * 1024 * 1024) {
   if (Number(res.headers.get('Content-Length')) > maxBytes) return null;
   const reader = res.body?.getReader();
   if (!reader) return new Uint8Array(0);
@@ -32,7 +32,7 @@ export async function limitedBytes(res: Response, maxBytes = 2 * 1024 * 1024) {
   }
   return bytes;
 }
-export async function limitedText(res: Response, maxBytes?: number) {
+export async function limitedText(res: Request | Response, maxBytes?: number) {
   const bytes = await limitedBytes(res, maxBytes);
   return bytes && decoder.decode(bytes);
 }
@@ -46,6 +46,21 @@ export interface RequestMeta {
 export interface AgentEdgeBinding {
   wellKnown(url: string, meta?: RequestMeta): Promise<Response | null>;
   search(url: string, corpus: string | null, meta?: RequestMeta): Promise<Response>;
+  ask?(
+    url: string,
+    method: string,
+    accept: string | null,
+    bodyText: string | null,
+    corpus: string | null,
+    meta?: RequestMeta,
+  ): Promise<Response>;
+  mcp?(
+    url: string,
+    method: string,
+    bodyText: string | null,
+    corpus: string | null,
+    meta?: RequestMeta,
+  ): Promise<Response>;
   wrap(
     url: string,
     accept: string | null,
@@ -192,16 +207,8 @@ export async function withAgentEdge(
   opts: { corpusPaths?: readonly string[] } = {},
 ): Promise<Response> {
   const edge = env.AGENT_EDGE;
-  if (!edge || !['GET', 'HEAD'].includes(request.method)) return next(request);
+  if (!edge) return next(request);
   const url = new URL(request.url);
-  if (request.method === 'HEAD' && (
-    url.pathname === '/.well-known/search' || url.pathname === '/llms.txt'
-  )) {
-    const get = new Request(request, { method: 'GET' });
-    return headOnly(await withAgentEdge(get, env, next, opts));
-  }
-  if (!url.pathname.startsWith('/.well-known/') && staticAssetExt.test(url.pathname))
-    return next(request);
   const meta = requestMeta(request);
   const corpus = async () => {
     const handler = env.ASSETS ? env.ASSETS.fetch.bind(env.ASSETS) : next;
@@ -211,6 +218,37 @@ export async function withAgentEdge(
     }
     return '';
   };
+  if (url.pathname === '/.well-known/mcp' && edge.mcp) {
+    const bodyText = request.method === 'POST' ? await limitedText(request.clone(), 65536) : '';
+    const res = await edge.mcp(url.href, request.method, bodyText, request.method === 'POST' ? await corpus() : '', meta);
+    if (res.status !== 404) return res;
+  }
+  if (url.pathname === '/.well-known/ask' && edge.ask) {
+    const bodyText = request.method === 'POST' ? await limitedText(request.clone(), 16384) : '';
+    const hasQuery = request.method === 'POST' || Boolean(url.searchParams.get('q')?.trim() || url.searchParams.get('query')?.trim());
+    const res = await edge.ask(
+      url.href,
+      request.method,
+      request.headers.get('Accept'),
+      bodyText,
+      hasQuery ? await corpus() : '',
+      meta,
+    );
+    if (res.status !== 404) return res;
+  }
+  if (!['GET', 'HEAD'].includes(request.method)) return next(request);
+  if (request.method === 'HEAD' && (
+    url.pathname === '/.well-known/search' || url.pathname === '/llms.txt'
+  )) {
+    const get = new Request(request, { method: 'GET' });
+    return headOnly(await withAgentEdge(get, env, next, opts));
+  }
+  if (!url.pathname.startsWith('/.well-known/') && staticAssetExt.test(url.pathname))
+    return next(request);
+  if (url.pathname === '/agents.md' || url.pathname === '/mcp/server-card') {
+    const known = await edge.wellKnown(url.href, meta);
+    if (known) return request.method === 'HEAD' ? new Response(null, known) : known;
+  }
   if (url.pathname.startsWith('/.well-known/')) {
     const known = await edge.wellKnown(url.href, meta);
     if (known) return request.method === 'HEAD' ? new Response(null, known) : known;

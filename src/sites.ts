@@ -18,6 +18,7 @@ export interface Skill {
 }
 export interface Site {
   host: string;
+  name?: string;
   contentSignal: string;
   markdown: boolean;
   mdSuffix?: boolean;
@@ -29,6 +30,10 @@ export interface Site {
   serveIndexNowKey?: boolean;
   linkHeaders: boolean;
   search: boolean;
+  edgeMcp?: boolean;
+  ask?: boolean;
+  poppy?: boolean;
+  agentsMd?: boolean;
   sitemap: string | false;
   llmsTxt: boolean;
   llmsFullTxt?: string;
@@ -47,12 +52,19 @@ export const geoTools: Record<string, string> = {};
 
 const overrides: Record<string, Partial<Site>> = {
   'example.com': {
+    name: 'Example',
     entityGroup: 'example',
     indexNowKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+    edgeMcp: true,
+    ask: true,
+    poppy: true,
+    agentsMd: true,
     ard: true,
     apiCatalog: [
       { url: 'https://example.com/docs', rel: 'service-doc', type: 'text/html' },
       { url: 'https://example.com/.well-known/search?q={query}', rel: 'item', type: 'text/markdown' },
+      { url: 'https://example.com/.well-known/ask?q={query}', rel: 'item', type: 'text/markdown' },
+      { url: 'https://example.com/.well-known/mcp', rel: 'item', type: 'application/json' },
     ],
     skills: [
       {

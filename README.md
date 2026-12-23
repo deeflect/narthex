@@ -56,48 +56,62 @@ Queried directly from Cloudflare Workers SQL (`events.workersInvocations`) and A
 
 | Capability | What runs at the edge |
 | --- | --- |
-| **Markdown negotiation** | Converts HTML → GFM on `Accept: text/markdown` or `.md` URLs with YAML frontmatter, `x-markdown-tokens`, `Vary: Accept`, weak `ETag` + `304`, and `X-Robots-Tag: noindex` on `.md` twins |
-| **Edge BM25 search** | `/.well-known/search?q={query}` in Rust/WASM over `/llms-full.txt` or `/llms.txt` in `<0.2 ms` CPU, plus optional WebMCP `document.modelContext` registration |
+| **Markdown negotiation** | Converts HTML → GFM on `Accept: text/markdown` or `.md` URLs with YAML frontmatter, `x-markdown-tokens`, `Vary: Accept`, weak `ETag` + `304`, `X-Robots-Tag: noindex`, and `Link: <canonical>; rel="canonical"` on `.md` twins |
+| **Edge BM25 search & NLWeb `/ask`** | `/.well-known/search?q={query}` and `GET`/`POST /.well-known/ask` (Markdown + NLWeb v0.55 JSON) in Rust/WASM over `/llms-full.txt` or `/llms.txt` in `<0.5 ms` CPU (`$0` LLM cost), plus optional WebMCP `document.modelContext` registration |
+| **Built-in edge `/mcp`** | Zero-dep Streamable HTTP JSON-RPC 2.0 MCP server at `/.well-known/mcp` exposing `search_site`, `read_page` (SSRF-hardened live Markdown), and sanitized `send_feedback`, plus auto SEP-2127 Server Card |
 | **Agent 404 recovery** | Missing URLs requested as Markdown return `404 text/markdown` with the top 5 BM25 matching pages |
-| **Opt-in discovery** | `Content-Signal`, RFC 8288 `Link` headers, RFC 9727 `api-catalog`, OpenAPI 3.1, MCP Server Card (`SEP-2127`), Agent Skills Discovery (`SHA-256`), ARD (`ai-catalog.json`), RFC 8414 OAuth metadata, auto-`/llms.txt` |
-| **AI bot telemetry** | Zero-cookie Analytics Engine logging for `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `ChatGPT-User`, `GPTBot`, `ShapBot` (Parallel), `ExaSearchBot`, `KeenableBot`, Meta crawlers, search queries, token savings, and AI referrals |
+| **Opt-in discovery** | `Content-Signal`, RFC 8288 `Link` headers, RFC 9727 `api-catalog`, OpenAPI 3.1, MCP Server Card (`SEP-2127`), Personal Agent Protocol (`/.well-known/poppy.json` v1.0), `/agents.md`, Agent Skills Discovery (`SHA-256`), ARD (`ai-catalog.json`), RFC 8414 OAuth metadata, auto-`/llms.txt` |
+| **AI bot telemetry** | Zero-cookie Analytics Engine logging for `ClaudeBot`, `OAI-SearchBot`, `PerplexityBot`, `ChatGPT-User`, `GPTBot`, `ShapBot` (Parallel), `ExaSearchBot`, `KeenableBot`, Meta crawlers, search/ask/MCP calls, 404 crawl waste, token savings, and AI referrals |
 | **Anti-spam IndexNow** | Daily sitemap-diff cron backed by KV: silent bootstrap, bulk-rebuild guard, 24 h per-URL cooldown, `429 Retry-After` compliance |
 
 > **Trailing slashes:** some crawlers drop the final `/` and spend a request on your `301`. If your site redirects `/page` to `/page/`, add a Cloudflare URL rewrite that appends the slash when `Accept` starts with `text/markdown`. Leave the redirect in place for HTML.
 
 ---
 
-## Against paid alternatives
+## Against paid and SaaS alternatives
 
-| | **Narthex** | Cloudflare Pro | Cloudflare AI Search | Firecrawl / Jina |
-| --- | --- | --- | --- | --- |
-| **Price** | **`$0/zone`** | `$20/zone/mo` | `$0.75/1k` | Per-page credit |
-| **50 sites / mo** | **`$5/mo` account** | `$1,000/mo` | Usage-based | Usage-based |
-| **Markdown negotiation** | **✓** | ✓ | – | – |
-| **Edge BM25 search** | **✓** | – | ✓ | – |
-| **Agent 404 recovery** | **✓** | – | – | – |
-| **Well-known discovery** | **✓** | – | – | – |
-| **AI bot telemetry** | **✓** | – | – | – |
-| **Footprint** | **`126 KB` WASM** | Closed edge | Managed SaaS | External API |
-| **License** | **`AGPL-3.0`** | Proprietary | Proprietary | SaaS / mixed |
+| | **Narthex** | Cloudflare Pro | Cloudflare AI Search | Letter (`letter.dev`) | Scrunch AXP | Microsoft NLWeb | Firecrawl / Jina |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Price** | **`$0/zone`** | `$20/zone/mo` | `$0.75/1k` | Free (10k `/ask`) / Custom | `$250+/mo` / Ent. | Infra + LLM | Per-page credit |
+| **50 sites / mo** | **`$5/mo` account** | `$1,000/mo` | Usage-based | Custom | Enterprise | Per-site | Usage-based |
+| **Live edge Markdown** | **✓** | ✓ | – | – (build snapshot) | ✓ | – | – |
+| **RFC 9110 `Accept`** | **✓** | ✓ | – | – | – | – | – |
+| **Edge search / `/ask`** | **✓** | – | ✓ | ✓ | – | ✓ | – |
+| **Built-in `/mcp`** | **✓** | – | – | ✓ | – | ✓ | – |
+| **Agent 404 recovery** | **✓** | – | – | – | – | – | – |
+| **Discovery (`poppy`, ARD)** | **✓** | – | – | ✓ | – | – | – |
+| **Primary domain only** | **✓** | ✓ | ✓ | – (default subdomain) | ✓ | ✓ | – |
+| **Footprint** | **`126 KB` WASM** | Closed edge | Managed SaaS | Build + SaaS | CDN proxy | Python + DB | External API |
+| **License** | **`AGPL-3.0`** | Proprietary | Proprietary | MIT / SaaS | Proprietary | MIT | SaaS / mixed |
 
 ---
 
-## Quick start
+## Quick start (no Rust required)
 
-Requires Node `22.19+` and Rust with the `wasm32-unknown-unknown` target.
+Prebuilt `src/wasm/html2md_wasm.wasm` is bundled in the repo—only Node `22.19+` and the Cloudflare CLI (`cf`) are required. Install Rust (`wasm32-unknown-unknown`) only if modifying `crates/html2md-wasm`.
 
 ```sh
 git clone https://github.com/deeflect/narthex
 cd narthex
 npm ci
-cargo test --manifest-path crates/html2md-wasm/Cargo.toml
-npm run build:wasm
+npm run init -- --domain example.com --name "Example" --zone-route
 npm test
-cp cloudflare.config.example.ts cloudflare.config.ts   # or cp wrangler.example.jsonc wrangler.jsonc
 cf auth login
 cf deploy
 ```
+
+### Set up from your coding agent
+
+**Claude Code**
+
+```
+/plugin marketplace add deeflect/narthex
+/plugin install narthex-setup@narthex
+```
+
+**Codex**
+
+Copy `plugins/codex/skills/narthex-setup` into `~/.agents/skills/narthex-setup` and ask Codex to set up Narthex for your domain.
 
 ### Connect a site
 

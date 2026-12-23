@@ -3,6 +3,9 @@ type Event =
   | 'markdown'
   | 'md_suffix'
   | 'search'
+  | 'ask'
+  | 'mcp'
+  | 'mcp_feedback'
   | 'not_found_recovery'
   | 'well_known'
   | 'ai_crawler'
@@ -63,7 +66,7 @@ export function referral(url: URL, referer?: string | null) {
 // Free-form queries and route parameters can contain names or credentials. Only retain public vocabulary.
 const terms = new Set(
   (
-    'a an the how what where when why is are to for of on in at and with do i can find get about home pricing price plans features products services help docs documentation api mcp search tools skills agents ai geo markdown llms robots sitemap blog contact faq support compare benchmark benchmarks install setup deploy quickstart cloudflare worker workers wasm rust edge cache telemetry indexnow license'
+    'a an the how what where when why is are to for of on in at and with do i can find get about home pricing price plans features products services help docs documentation api mcp search ask poppy tools skills agents ai geo markdown llms robots sitemap blog contact faq support compare benchmark benchmarks install setup deploy quickstart cloudflare worker workers wasm rust edge cache telemetry indexnow license'
   ).split(' '),
 );
 export function safeQuery(query: string) {
@@ -75,7 +78,7 @@ export function safeQuery(query: string) {
 }
 function safePath(path: string) {
   if (
-    /^\/(?:\.well-known\/(?:search|api-catalog|ai-catalog\.json|openapi\.json|webmcp\.js|oauth-authorization-server|oauth-protected-resource|mcp\/server-card\.json|agent-skills\/index\.json)|robots\.txt|llms(?:-full)?\.txt)$/.test(
+    /^\/(?:\.well-known\/(?:search|ask|mcp|poppy\.json|api-catalog|ai-catalog\.json|openapi\.json|webmcp\.js|oauth-authorization-server|oauth-protected-resource|mcp\/server-card(?:\.json)?|agent-skills\/index\.json)|mcp\/server-card|agents\.md|robots\.txt|llms(?:-full)?\.txt)$/.test(
       path,
     )
   )

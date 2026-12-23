@@ -1,0 +1,450 @@
+import type { Site } from './sites';
+import { convert, rank } from './wasm/engine';
+
+export const mcpPath = '/.well-known/mcp';
+export const askPath = '/.well-known/ask';
+
+const jsonType = 'application/json; charset=utf-8';
+const mdType = 'text/markdown; charset=utf-8';
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id',
+};
+const baseHeaders = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Robots-Tag': 'noindex',
+  'Cache-Control': 'no-store',
+  ...corsHeaders,
+};
+
+export interface RankedHit {
+  rank: number;
+  name: string;
+  url: string;
+  description: string;
+}
+
+function unescapeMd(s: string) {
+  return s.replace(/\\([\\[\]*_`<>"])/g, '$1');
+}
+
+export function parseRanked(markdown: string, origin: string): { matched: boolean; hits: RankedHit[] } {
+  const matched = !markdown.includes('\nNo matching sections found.\n');
+  const hits: RankedHit[] = [];
+  for (const line of markdown.split('\n')) {
+    const linked = /^- \[((?:\\.|[^\]])+)\]\(([^)]+)\)(?: — (.*))?$/.exec(line);
+    if (linked) {
+      const href = linked[2].startsWith('/') ? origin + linked[2] : linked[2];
+      hits.push({
+        rank: hits.length + 1,
+        name: unescapeMd(linked[1]),
+        url: href,
+        description: unescapeMd(linked[3] ?? ''),
+      });
+      continue;
+    }
+    const bold = /^- \*\*((?:\\.|[^*])+)\*\*(?: — (.*))?$/.exec(line);
+    if (bold) {
+      hits.push({
+        rank: hits.length + 1,
+        name: unescapeMd(bold[1]),
+        url: origin + '/llms.txt',
+        description: unescapeMd(bold[2] ?? ''),
+      });
+    }
+  }
+  return { matched: matched && hits.length > 0, hits };
+}
+
+function acceptQuality(header: string | null, target: string): number {
+  if (!header) return 0;
+  let best = 0;
+  for (const part of header.toLowerCase().split(',')) {
+    const [media, ...params] = part.trim().split(';').map((s) => s.trim());
+    if (media !== target) continue;
+    let q = 1;
+    for (const p of params) {
+      if (!p.startsWith('q=')) continue;
+      const n = Number.parseFloat(p.slice(2));
+      if (Number.isFinite(n)) q = Math.max(0, Math.min(1, n));
+    }
+    if (q > best) best = q;
+  }
+  return best;
+}
+
+function prefersJson(accept: string | null, defaultJson: boolean): boolean {
+  const jq = acceptQuality(accept, 'application/json');
+  const mq = acceptQuality(accept, 'text/markdown');
+  if (jq === mq) return defaultJson;
+  return jq > mq;
+}
+
+function escapeMd(s: string) {
+  return s.replace(/[[\]()*_<>!\\`]/g, '\\$&');
+}
+
+function formatAnswerMd(query: string, matched: boolean, hits: RankedHit[], host: string): string {
+  if (!matched || !hits.length) {
+    return (
+      `# Answer for: "${escapeMd(query)}"\n\n` +
+      `No directly matching sections found on ${host}.\n` +
+      (hits.length
+        ? '\n## Suggested pages\n\n' +
+          hits.map((h) => `- [${escapeMd(h.name)}](${h.url})${h.description ? ' — ' + h.description : ''}`).join('\n') +
+          '\n'
+        : '')
+    );
+  }
+  const lines = hits.map(
+    (h) => `${h.rank}. **${escapeMd(h.name)}** — ${h.description || h.url} ([Source](${h.url}))`,
+  );
+  return `# Answer for: "${escapeMd(query)}"\n\n${lines.join('\n')}\n`;
+}
+
+function formatNlweb(query: string, matched: boolean, hits: RankedHit[], answer: string, latencyMs: number) {
+  return {
+    _meta: {
+      version: '0.55',
+      outcome: matched ? 'answered' : 'not_in_sources',
+      latency_ms: latencyMs,
+    },
+    query: { text: query },
+    answer: matched ? answer : 'Not covered in published site sources.',
+    results: matched
+      ? hits.map((h) => ({
+          rank: h.rank,
+          name: h.name,
+          url: h.url,
+          description: h.description,
+        }))
+      : [],
+  };
+}
+
+export async function handleAsk(opts: {
+  site: Site;
+  url: URL;
+  method: string;
+  accept: string | null;
+  bodyText: string | null;
+  getCorpus: () => Promise<string | null>;
+  onAsk: (query: string) => void;
+}): Promise<Response> {
+  if (opts.method === 'OPTIONS') return new Response(null, { status: 204, headers: baseHeaders });
+  if (!['GET', 'HEAD', 'POST'].includes(opts.method))
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { ...baseHeaders, Allow: 'GET, HEAD, POST, OPTIONS' },
+    });
+  const start = Date.now();
+  const isPost = opts.method === 'POST';
+  let query = '';
+  if (isPost) {
+    if (opts.bodyText === null)
+      return new Response(JSON.stringify({ error: 'Request body too large.' }), {
+        status: 413,
+        headers: { ...baseHeaders, 'Content-Type': jsonType },
+      });
+    try {
+      const parsed = JSON.parse(opts.bodyText) as { query?: { text?: string } | string; question?: string };
+      const raw =
+        typeof parsed.query === 'string'
+          ? parsed.query
+          : typeof parsed.query?.text === 'string'
+            ? parsed.query.text
+            : typeof parsed.question === 'string'
+              ? parsed.question
+              : '';
+      query = raw.trim();
+    } catch {
+      return new Response(JSON.stringify({ error: 'Invalid JSON body.' }), {
+        status: 400,
+        headers: { ...baseHeaders, 'Content-Type': jsonType },
+      });
+    }
+  } else {
+    query = (opts.url.searchParams.get('q') ?? opts.url.searchParams.get('query') ?? '').trim();
+  }
+  const wantJson = prefersJson(opts.accept, isPost);
+  const headers = { ...baseHeaders, Vary: 'Accept', 'Content-Type': wantJson ? jsonType : mdType };
+  if (!query) {
+    const empty = wantJson
+      ? JSON.stringify({ error: 'Provide a non-empty q query parameter or JSON query.text.' })
+      : '# Ask ' + opts.site.host + '\n\nPass `?q=<question>` or POST `{"query":{"text":"..."}}`.\n';
+    return new Response(opts.method === 'HEAD' ? null : empty, {
+      status: isPost ? 400 : 200,
+      headers,
+    });
+  }
+  if (query.length > 2048) {
+    const err = wantJson ? JSON.stringify({ error: 'Query exceeds 2048 characters.' }) : 'Query exceeds 2048 characters.';
+    return new Response(err, { status: 400, headers });
+  }
+  opts.onAsk(query);
+  const corpus = await opts.getCorpus();
+  if (!corpus?.trim()) {
+    const err = wantJson
+      ? JSON.stringify({ error: 'The site corpus is temporarily unavailable.' })
+      : 'The site corpus is temporarily unavailable.\n';
+    return new Response(opts.method === 'HEAD' ? null : err, { status: 503, headers });
+  }
+  const rankedMd = rank(corpus, query, 5);
+  const origin = 'https://' + opts.site.host;
+  const { matched, hits } = parseRanked(rankedMd, origin);
+  const answerMd = formatAnswerMd(query, matched, hits, opts.site.host);
+  const body = wantJson
+    ? JSON.stringify(formatNlweb(query, matched, hits, answerMd, Date.now() - start))
+    : answerMd;
+  return new Response(opts.method === 'HEAD' ? null : body, { status: 200, headers });
+}
+
+export const mcpTools = [
+  {
+    name: 'search_site',
+    description: 'Search this site using edge BM25 over its published Markdown index and return ranked citations.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 2048, description: 'Keywords or natural-language question.' },
+        limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum results to return (default 5).' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'read_page',
+    description: 'Fetch a public page on this site and return it as clean GitHub-Flavored Markdown with token count.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 512,
+          description: 'Site-relative path (for example /docs) or canonical HTTPS URL on this host.',
+        },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'send_feedback',
+    description: 'Report missing documentation, broken links, or agent friction to the site owner.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', minLength: 1, maxLength: 500, description: 'Short description of the gap or issue.' },
+        path: { type: 'string', maxLength: 240, description: 'Optional page path where the issue occurred.' },
+      },
+      required: ['message'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+] as const;
+
+interface JsonRpcReq {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+function rpcJson(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...baseHeaders, 'Content-Type': jsonType },
+  });
+}
+
+export interface ReadPageResult {
+  ok: true;
+  url: string;
+  title: string;
+  description: string;
+  tokens: number;
+  markdown: string;
+}
+
+export async function handleMcp(opts: {
+  site: Site;
+  method: string;
+  bodyText: string | null;
+  isProtected: (pathname: string) => boolean;
+  sameSite: (hostname: string) => boolean;
+  getCorpus: () => Promise<string | null>;
+  fetchHtml: (target: URL) => Promise<{ url: string; bytes: Uint8Array } | { error: string }>;
+  onTool: (tool: string, detail?: string) => void;
+  onFeedback: (message: string, path?: string) => void;
+}): Promise<Response> {
+  if (opts.method === 'OPTIONS') return new Response(null, { status: 204, headers: baseHeaders });
+  if (opts.method !== 'POST')
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { ...baseHeaders, Allow: 'POST, OPTIONS' },
+    });
+  if (opts.bodyText === null)
+    return rpcJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request body exceeds 64 KiB.' } }, 413);
+  let req: JsonRpcReq;
+  try {
+    req = JSON.parse(opts.bodyText) as JsonRpcReq;
+  } catch {
+    return rpcJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+  }
+  if (!req || typeof req !== 'object' || Array.isArray(req))
+    return rpcJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400);
+
+  const method = typeof req.method === 'string' ? req.method : '';
+  if (!('id' in req) && method) return new Response(null, { status: 202, headers: baseHeaders });
+  const id = req.id ?? null;
+
+  if (method === 'initialize') {
+    return rpcJson({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2025-06-18',
+        serverInfo: { name: opts.site.name ?? opts.site.host, version: '1.0.0' },
+        capabilities: { tools: { listChanged: false } },
+      },
+    });
+  }
+  if (method === 'ping') return rpcJson({ jsonrpc: '2.0', id, result: {} });
+  if (method === 'tools/list') return rpcJson({ jsonrpc: '2.0', id, result: { tools: mcpTools } });
+
+  if (method === 'tools/call') {
+    const params = req.params ?? {};
+    const tool = typeof params.name === 'string' ? params.name : '';
+    const args = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<
+      string,
+      unknown
+    >;
+
+    if (tool === 'search_site') {
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      if (!query || query.length > 2048)
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: 'query must be 1 to 2048 characters.' }], isError: true },
+        });
+      const rawLimit = typeof args.limit === 'number' && Number.isInteger(args.limit) ? args.limit : 5;
+      const limit = Math.max(1, Math.min(10, rawLimit));
+      opts.onTool('search_site', query);
+      const corpus = await opts.getCorpus();
+      if (!corpus?.trim())
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: 'The site corpus is temporarily unavailable.' }], isError: true },
+        });
+      const text = rank(corpus, query, limit);
+      const parsed = parseRanked(text, 'https://' + opts.site.host);
+      return rpcJson({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text }],
+          structuredContent: { query, matched: parsed.matched, results: parsed.hits },
+        },
+      });
+    }
+
+    if (tool === 'read_page') {
+      const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+      if (!rawPath || rawPath.length > 512)
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: 'path must be 1 to 512 characters.' }], isError: true },
+        });
+      const origin = 'https://' + opts.site.host;
+      let target: URL;
+      try {
+        target = rawPath.startsWith('http://') || rawPath.startsWith('https://')
+          ? new URL(rawPath)
+          : new URL(rawPath.startsWith('/') ? rawPath : '/' + rawPath, origin);
+      } catch {
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: 'Invalid URL or path.' }], isError: true },
+        });
+      }
+      if (
+        target.protocol !== 'https:' ||
+        target.port ||
+        target.username ||
+        target.password ||
+        !opts.sameSite(target.hostname) ||
+        opts.isProtected(target.pathname) ||
+        target.pathname.startsWith('/.well-known/')
+      ) {
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: 'Path must point to a public page on ' + opts.site.host + '.' }], isError: true },
+        });
+      }
+      opts.onTool('read_page', target.pathname);
+      const fetched = await opts.fetchHtml(target);
+      if ('error' in fetched) {
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: fetched.error }], isError: true },
+        });
+      }
+      const page = convert(fetched.bytes, fetched.url);
+      if (page.limited) {
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: 'Page exceeds Markdown conversion limits.' }], isError: true },
+        });
+      }
+      const out = `# ${page.title || fetched.url}\n\n${page.markdown}\n`;
+      return rpcJson({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: out }],
+          structuredContent: {
+            url: page.canonical || fetched.url,
+            title: page.title,
+            description: page.description,
+            tokens: page.tokens,
+          },
+        },
+      });
+    }
+
+    if (tool === 'send_feedback') {
+      const message = typeof args.message === 'string' ? args.message.trim() : '';
+      const path = typeof args.path === 'string' ? args.path.trim().slice(0, 240) : undefined;
+      if (!message || message.length > 500)
+        return rpcJson({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: 'message must be 1 to 500 characters.' }], isError: true },
+        });
+      opts.onTool('send_feedback');
+      opts.onFeedback(message, path);
+      return rpcJson({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: 'Feedback recorded.' }] },
+      });
+    }
+
+    return rpcJson({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unknown tool: ' + tool } });
+  }
+
+  return rpcJson({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } });
+}

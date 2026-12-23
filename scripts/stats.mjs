@@ -25,12 +25,28 @@ const reports = [
       " AND blob2 = 'ai_crawler' GROUP BY actor ORDER BY events DESC",
   ],
   [
-    'Top search queries',
-    'SELECT blob5 AS query, ' +
+    'Top search & ask queries',
+    'SELECT blob2 AS kind, blob5 AS query, ' +
       count +
       ' ' +
       period +
-      " AND blob2 = 'search' GROUP BY query ORDER BY events DESC LIMIT 30",
+      " AND blob2 IN ('search', 'ask') GROUP BY kind, query ORDER BY events DESC LIMIT 30",
+  ],
+  [
+    'Edge MCP tool calls & feedback',
+    'SELECT blob1 AS host, blob2 AS kind, blob3 AS actor, blob5 AS detail, ' +
+      count +
+      ' ' +
+      period +
+      " AND blob2 IN ('mcp', 'mcp_feedback') GROUP BY host, kind, actor, detail ORDER BY events DESC LIMIT 30",
+  ],
+  [
+    'AI bot 404 recovery & crawl waste (top missing paths)',
+    'SELECT blob1 AS host, blob3 AS actor, blob4 AS path, ' +
+      count +
+      ' ' +
+      period +
+      " AND blob2 = 'not_found_recovery' GROUP BY host, actor, path ORDER BY events DESC LIMIT 25",
   ],
   [
     'AI engine referrals',

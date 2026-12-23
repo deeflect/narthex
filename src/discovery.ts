@@ -14,13 +14,29 @@ export function searchMeta(host: string) {
     documentation: 'https://developers.cloudflare.com/ai-search/how-to/search-for-agents/',
   };
 }
+export function mcpCard(site: Site) {
+  if (site.mcp) return site.mcp;
+  if (!site.edgeMcp) return null;
+  const endpoint = 'https://' + site.host + known + 'mcp';
+  return {
+    version: '1.0',
+    protocolVersion: '2025-06-18',
+    serverInfo: { name: site.host, version: '1.0.0' },
+    title: site.name ?? site.host,
+    description: 'Search and read public pages on ' + site.host + ' as Markdown, or send agent feedback.',
+    url: endpoint,
+    transport: { type: 'streamable-http', endpoint },
+    authentication: { required: false },
+    capabilities: { tools: { listChanged: false } },
+  };
+}
 export function links(site: Site): string[] {
   if (!site.linkHeaders) return [];
   const items: string[][] = [];
   if (site.sitemap) items.push([site.sitemap, 'sitemap', 'application/xml']);
   if (site.llmsTxt) items.push(['/llms.txt', 'describedby', 'text/markdown']);
   if (site.apiCatalog) items.push([known + 'api-catalog', 'api-catalog', 'application/linkset+json']);
-  if (site.mcp) items.push([known + 'mcp/server-card.json', 'service-desc', 'application/json']);
+  if (mcpCard(site)) items.push([known + 'mcp/server-card.json', 'service-desc', 'application/json']);
   if (site.skills) items.push([skillRoot + 'index.json', 'describedby', 'application/json']);
   return items.map(([href, rel, type]) => '<' + href + '>; rel="' + rel + '"; type="' + type + '"');
 }
@@ -130,14 +146,15 @@ function ard(site: Site) {
     representativeQueries: [query],
   });
   const entries = [];
-  if (site.mcp)
+  const card = mcpCard(site);
+  if (card)
     entries.push(
       entry(
         'server:mcp',
-        site.mcp.serverInfo.name,
+        card.serverInfo.name,
         'application/mcp-server-card+json',
         origin + known + 'mcp/server-card.json',
-        site.mcp.description,
+        card.description,
       ),
     );
   for (const skill of site.skills ?? [])
@@ -176,6 +193,64 @@ function ard(site: Site) {
     entries,
   };
 }
+function poppy(site: Site) {
+  const origin = 'https://' + site.host;
+  const apis: { type: string; url: string; description: string }[] = [];
+  const card = mcpCard(site);
+  if (card && card.url.startsWith('https://')) {
+    apis.push({ type: 'mcp', url: card.url, description: card.description });
+  }
+  if (site.openapi) {
+    apis.push({
+      type: 'openapi',
+      url: origin + known + 'openapi.json',
+      description: 'Public OpenAPI description for ' + site.host,
+    });
+  }
+  const doc: Record<string, unknown> = {
+    protocol_version: '1.0',
+    organization: { name: site.name ?? site.host, domain: site.host },
+    web: {},
+  };
+  if (apis.length) doc.apis = apis;
+  return doc;
+}
+export function agentsMd(site: Site): Response {
+  const origin = 'https://' + site.host;
+  const lines = [
+    '# ' + (site.name ?? site.host) + ' — Agent Guide',
+    '',
+    'This site supports machine-readable Markdown and discovery endpoints at ' + origin + '.',
+    '',
+    '## Reading pages',
+    '- Send `Accept: text/markdown` on any public URL, or append `.md` (for example `' + origin + '/index.md`).',
+  ];
+  if (site.llmsTxt || site.autoLlmsTxt) lines.push('- Start with the site index: ' + origin + '/llms.txt');
+  if (site.search) lines.push('- Edge BM25 search: `GET ' + origin + searchPath + '?q={query}`');
+  if (site.ask || site.edgeMcp)
+    lines.push('- Grounded Q&A (Markdown GET / NLWeb v0.55 POST): `' + origin + known + 'ask?q={question}`');
+  const card = mcpCard(site);
+  if (card) {
+    lines.push('', '## MCP server', '- Endpoint: `' + card.url + '` (`' + card.transport.type + '`)');
+    if (site.edgeMcp) lines.push('- Built-in tools: `search_site`, `read_page`, `send_feedback`');
+    lines.push('- Server Card: ' + origin + known + 'mcp/server-card.json');
+  }
+  const manifests: string[] = [];
+  if (site.apiCatalog) manifests.push(origin + known + 'api-catalog');
+  if (site.ard) manifests.push(origin + known + 'ai-catalog.json');
+  if (site.poppy) manifests.push(origin + known + 'poppy.json');
+  if (site.skills) manifests.push(origin + skillRoot + 'index.json');
+  if (manifests.length) {
+    lines.push('', '## Discovery manifests', ...manifests.map((u) => '- ' + u));
+  }
+  return new Response(lines.join('\n') + '\n', {
+    headers: {
+      'Content-Type': markdown,
+      'Cache-Control': 'public, max-age=300',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
 export async function discover(site: Site, path: string): Promise<Response | null> {
   const origin = 'https://' + site.host;
   if (path === known + 'api-catalog' && site.apiCatalog) {
@@ -187,7 +262,10 @@ export async function discover(site: Site, path: string): Promise<Response | nul
     );
   }
   if (path === known + 'openapi.json' && site.openapi) return json(openapi(site, origin));
-  if (path === known + 'mcp/server-card.json' && site.mcp) return json(site.mcp);
+  const card = mcpCard(site);
+  if ((path === known + 'mcp/server-card.json' || path === known + 'mcp/server-card') && card)
+    return json(card, 'application/json', true);
+  if (path === known + 'poppy.json' && site.poppy) return json(poppy(site), 'application/json', true);
   if (path === known + 'oauth-authorization-server' && site.oauthServer)
     return json(site.oauthServer, 'application/json', true);
   if (path === known + 'oauth-protected-resource' && site.oauthResource)

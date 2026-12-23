@@ -1,0 +1,14 @@
+{
+  "name": "narthex",
+  "owner": {
+    "name": "Deeflect",
+    "email": "hi@deeflect.com"
+  },
+  "plugins": [
+    {
+      "name": "narthex-setup",
+      "source": "./plugins/claude-code",
+      "description": "Deploy Narthex on Cloudflare Workers for Markdown negotiation, edge BM25 search, /.well-known/mcp, NLWeb /ask, poppy.json, and 404 recovery ($0/zone)."
+    }
+  ]
+}
