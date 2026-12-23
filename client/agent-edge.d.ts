@@ -5,6 +5,8 @@ export interface RequestMeta {
     referer?: string | null;
     ifNoneMatch?: string | null;
     mdSuffix?: string;
+    sigAgent?: string | null;
+    verifiedBot?: string | null;
 }
 export interface AgentEdgeBinding {
     wellKnown(url: string, meta?: RequestMeta): Promise<Response | null>;
@@ -34,6 +36,8 @@ export declare function requestMeta(req: Request): {
     ua: string | null;
     referer: string | null;
     ifNoneMatch: string | null;
+    sigAgent: string | null;
+    verifiedBot: string | null;
 };
 export declare function privateResponse(req: Request, res: Response): Response;
 export declare function recover404(request: Request, original: Response, edge: AgentEdgeBinding, next: Handler, corpus: () => Promise<string | null>, publicSource?: Handler): Promise<Response>;

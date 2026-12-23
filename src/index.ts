@@ -299,14 +299,14 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       site = siteFor(url.hostname);
     if (!site) return null;
     if (url.pathname === '/agents.md' && site.agentsMd) {
-      emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), 'agents_md');
+      emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? '', meta), 'agents_md');
       return agentsMd(site);
     }
     if (url.pathname === '/mcp/server-card' && mcpCard(site)) {
       const card = await discover(site, '/.well-known/mcp/server-card.json');
       if (card) {
         card.headers.set('X-Content-Type-Options', 'nosniff');
-        emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), 'mcp');
+        emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? '', meta), 'mcp');
       }
       return card;
     }
@@ -328,7 +328,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
               'agent-skills': 'skills',
             } as Record<string, string>
           )[name];
-      if (detail) emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), detail);
+      if (detail) emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? '', meta), detail);
     }
     return res;
   }
@@ -350,7 +350,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       accept: acceptHeader,
       bodyText,
       getCorpus: async () => corpusText ?? (await corpusFor(site, url)),
-      onAsk: (q) => emit(this.env.AGENT_TELEMETRY, url, 'ask', botFamily(meta.ua ?? ''), safeQuery(q)),
+      onAsk: (q) => emit(this.env.AGENT_TELEMETRY, url, 'ask', botFamily(meta.ua ?? '', meta), safeQuery(q)),
     });
   }
   async mcp(
@@ -422,13 +422,13 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
           this.env.AGENT_TELEMETRY,
           url,
           'mcp',
-          botFamily(meta.ua ?? ''),
+          botFamily(meta.ua ?? '', meta),
           detail ? tool + ':' + (tool === 'read_page' ? safePath(detail) : safeQuery(detail)) : tool,
         ),
       onFeedback: (message, path) => {
         const fbUrl = new URL(url);
         if (path && path.startsWith('/')) fbUrl.pathname = path;
-        emit(this.env.AGENT_TELEMETRY, fbUrl, 'mcp_feedback', botFamily(meta.ua ?? ''), safeQuery(message));
+        emit(this.env.AGENT_TELEMETRY, fbUrl, 'mcp_feedback', botFamily(meta.ua ?? '', meta), safeQuery(message));
       },
     });
   }
@@ -449,7 +449,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       });
     if (query.length > 2048)
       return new Response('Query exceeds 2048 characters.', { status: 400, headers });
-    emit(this.env.AGENT_TELEMETRY, url, 'search', botFamily(meta.ua ?? ''), safeQuery(query));
+    emit(this.env.AGENT_TELEMETRY, url, 'search', botFamily(meta.ua ?? '', meta), safeQuery(query));
     // The body echoes the query verbatim, so the key must not fold case.
     const searchKey = 'search:' + url.hostname.toLowerCase() + ':' + query;
     const cached = searchCache.get(searchKey);
@@ -596,7 +596,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       headers.set('X-Content-Type-Options', 'nosniff');
       headers.set('X-Markdown-Reduction', page.reduction + '%');
       const numbers = [page.htmlBytes, page.outBytes, page.tokens, page.reduction];
-      const actor = botFamily(meta.ua ?? '');
+      const actor = botFamily(meta.ua ?? '', meta);
       const detail = page === hit ? 'hit' : 'miss';
       emit(this.env.AGENT_TELEMETRY, url, 'markdown', actor, detail, numbers);
       if (meta.mdSuffix) {
@@ -709,7 +709,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       ':\n\n' +
       (ranked || 'No matching pages found.') +
       '\n';
-    emit(this.env.AGENT_TELEMETRY, url, 'not_found_recovery', botFamily(meta.ua ?? ''));
+    emit(this.env.AGENT_TELEMETRY, url, 'not_found_recovery', botFamily(meta.ua ?? '', meta));
     return new Response(body, {
       status: 404,
       headers: {
@@ -756,7 +756,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       }
       cache.set(key, { kind: 'auto_llms', body }, body, 1_800_000);
     }
-    emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? ''), 'auto_llms');
+    emit(this.env.AGENT_TELEMETRY, url, 'well_known', botFamily(meta.ua ?? '', meta), 'auto_llms');
     return new Response(body, {
       headers: {
         'Content-Type': markdownType,

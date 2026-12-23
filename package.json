@@ -16,6 +16,7 @@
     "test": "npm run check && node --test test/*.test.mjs",
     "verify:fleet": "node --experimental-strip-types scripts/verify-fleet.mjs",
     "stats": "node scripts/stats.mjs",
+    "fingerprints": "node --experimental-strip-types scripts/fingerprints.mjs",
     "indexnow:dry-run": "node scripts/indexnow-dry-run.mjs"
   },
   "engines": {

@@ -42,6 +42,8 @@ export interface RequestMeta {
   referer?: string | null;
   ifNoneMatch?: string | null;
   mdSuffix?: string;
+  sigAgent?: string | null;
+  verifiedBot?: string | null;
 }
 export interface AgentEdgeBinding {
   wellKnown(url: string, meta?: RequestMeta): Promise<Response | null>;
@@ -87,10 +89,13 @@ interface SiteEnv {
 }
 type Handler = (request: Request) => Promise<Response>;
 export function requestMeta(req: Request) {
+  const cf = (req as Request & { cf?: { verifiedBotCategory?: string } }).cf;
   return {
     ua: req.headers.get('User-Agent'),
     referer: req.headers.get('Referer'),
     ifNoneMatch: req.headers.get('If-None-Match'),
+    sigAgent: req.headers.get('Signature-Agent'),
+    verifiedBot: cf?.verifiedBotCategory || null,
   };
 }
 export function privateResponse(req: Request, res: Response) {

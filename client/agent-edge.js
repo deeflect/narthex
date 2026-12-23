@@ -39,10 +39,13 @@ export async function limitedText(res, maxBytes) {
     return bytes && decoder.decode(bytes);
 }
 export function requestMeta(req) {
+    const cf = req.cf;
     return {
         ua: req.headers.get('User-Agent'),
         referer: req.headers.get('Referer'),
         ifNoneMatch: req.headers.get('If-None-Match'),
+        sigAgent: req.headers.get('Signature-Agent'),
+        verifiedBot: cf?.verifiedBotCategory || null,
     };
 }
 export function privateResponse(req, res) {

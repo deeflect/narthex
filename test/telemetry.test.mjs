@@ -10,10 +10,13 @@ test('classifies all requested agents independently of UA casing', () => {
     'ClaudeBot',
     'Claude-SearchBot',
     'Claude-User',
+    'Claude-Agent',
     'PerplexityBot',
     'Perplexity-User',
     'Google-Extended',
+    'GoogleOther',
     'Applebot-Extended',
+    'Applebot',
     'Googlebot',
     'Bingbot',
     'ClaudeCode',
@@ -22,12 +25,59 @@ test('classifies all requested agents independently of UA casing', () => {
     'Shap-User',
     'KeenableBot',
     'ExaSearchBot',
+    'ExaUser',
     'meta-webindexer',
     'meta-externalagent',
+    'Amazonbot',
+    'Amzn-SearchBot',
+    'Amzn-User',
+    'RiverBot',
+    'ElevenlabsCrawler',
+    'DuckAssistBot',
+    'Bravebot',
+    'YouBot',
+    'LinkupBot',
+    'Andi-SearchBot',
+    'GrokBot',
+    'PetalBot',
   ]) {
     assert.equal(botFamily('Mozilla/5.0 (' + family.toUpperCase() + '/1.2)'), family);
   }
   assert.equal(botFamily('claude-code/2'), 'ClaudeCode');
+  assert.equal(botFamily('codex-mcp-client/0.179.0'), 'Codex');
+  assert.equal(botFamily('codex_cli_rs/0.87.0'), 'Codex');
+  assert.equal(botFamily('opencode/latest/1.19.5/cli'), 'OpenCode');
+  assert.equal(botFamily('grok-pulse/1.0'), 'GrokBot');
+  assert.equal(botFamily('xAI-SearchBot/1.0'), 'GrokBot');
+  assert.equal(
+    botFamily('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/17.4 Safari/605.1.15 (Applebot/0.1)'),
+    'Applebot',
+  );
+  assert.equal(
+    botFamily('Mozilla/5.0 (compatible; NewAgent/1.0)', {
+      verifiedBot: 'AI Assistant',
+      sigAgent: '"https://agent.acme.ai"',
+    }),
+    'sig:agent.acme.ai',
+  );
+  assert.equal(
+    botFamily('Mozilla/5.0 HeadlessChrome/159', { verifiedBot: 'AI Crawler', sigAgent: null }),
+    'Verified:AI Crawler',
+  );
+  assert.equal(
+    botFamily('Mozilla/5.0 (compatible; SpoofBot/1.0)', {
+      verifiedBot: null,
+      sigAgent: '"https://spoofed.example"',
+    }),
+    'OtherBot',
+  );
+  assert.equal(
+    botFamily('Mozilla/5.0 (compatible; AhrefsBot/7.0)', {
+      verifiedBot: 'Search Engine Optimization',
+      sigAgent: '"https://ahrefs.com"',
+    }),
+    'OtherBot',
+  );
   assert.equal(botFamily('unknown-crawler/1'), 'OtherBot');
   assert.equal(botFamily('Mozilla/5.0 Safari/537'), 'Browser/Unknown');
 });

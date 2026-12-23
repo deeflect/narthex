@@ -15,30 +15,65 @@ const bots = [
   'OAI-SearchBot',
   'GPTBot',
   'ChatGPT-User',
+  'Codex',
   'Claude-SearchBot',
   'Claude-User',
+  'Claude-Agent',
   'ClaudeBot',
+  'ClaudeCode',
   'PerplexityBot',
   'Perplexity-User',
   'Google-Extended',
+  'GoogleOther',
   'Applebot-Extended',
+  'Applebot',
   'Googlebot',
   'Bingbot',
-  'ClaudeCode',
   'Cursor',
+  'OpenCode',
   'ShapBot',
   'Shap-User',
   'KeenableBot',
   'ExaSearchBot',
+  'ExaUser',
   'meta-webindexer',
   'meta-externalagent',
+  'Amazonbot',
+  'Amzn-SearchBot',
+  'Amzn-User',
+  'RiverBot',
+  'ElevenlabsCrawler',
+  'DuckAssistBot',
+  'Bravebot',
+  'YouBot',
+  'LinkupBot',
+  'Andi-SearchBot',
+  'GrokBot',
+  'PetalBot',
 ];
-export function botFamily(ua = '') {
-  const normalized = ua.toLowerCase().replace(/claude[ -]code/g, 'claudecode');
-  return (
-    bots.find((bot) => normalized.includes(bot.toLowerCase())) ??
-    (/bot\b|crawler|spider|slurp/i.test(ua) ? 'OtherBot' : 'Browser/Unknown')
+const verifiedAiCategories = new Set(['AI Crawler', 'AI Search', 'AI Assistant']);
+function sigAgentHost(header?: string | null) {
+  const match = header?.match(
+    /https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)/i,
   );
+  const host = match?.[1]?.toLowerCase();
+  return host && host.length <= 80 ? host : null;
+}
+export function botFamily(ua = '', meta?: Pick<RequestMeta, 'sigAgent' | 'verifiedBot'>) {
+  const normalized = ua
+    .toLowerCase()
+    .replace(/claude[ -]code/g, 'claudecode')
+    .replace(/codex(?:[-_]mcp[-_]client|[-_]cli[-_]rs|\/)/g, 'codex')
+    .replace(/opencode\//g, 'opencode')
+    .replace(/grok-(?:pulse|deepsearch)|xai-searchbot/g, 'grokbot');
+  const matched = bots.find((bot) => normalized.includes(bot.toLowerCase()));
+  if (matched) return matched;
+  // Only trust Signature-Agent / verifiedBotCategory when Cloudflare's edge classified the request as a verified AI bot.
+  if (meta?.verifiedBot && verifiedAiCategories.has(meta.verifiedBot)) {
+    const host = sigAgentHost(meta.sigAgent);
+    return host ? 'sig:' + host : 'Verified:' + meta.verifiedBot;
+  }
+  return /bot\b|crawler|spider|slurp/i.test(ua) ? 'OtherBot' : 'Browser/Unknown';
 }
 const engines = [
   'chatgpt.com',
@@ -144,7 +179,7 @@ export function visit(
   sitemaps?: Sitemaps,
 ) {
   if (!dataset) return;
-  const actor = botFamily(meta.ua ?? '');
+  const actor = botFamily(meta.ua ?? '', meta);
   if (actor !== 'OtherBot' && actor !== 'Browser/Unknown') {
     // A path is only written out when the site itself already lists it in public.
     if (sitemaps && safePath(url.pathname).includes('[redacted]'))
