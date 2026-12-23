@@ -27,7 +27,7 @@ function harness(t) {
   t.mock.method(Date, 'now', () => fixture.now);
   t.mock.method(globalThis, 'fetch', async (href, options) => {
     fixture.urls.push(href);
-    if (href === 'https://api.indexnow.org/indexnow') {
+    if (href === 'https://www.bing.com/indexnow') {
       assert.equal(options.method, 'POST');
       fixture.posts.push(JSON.parse(options.body));
       return new Response(null, {

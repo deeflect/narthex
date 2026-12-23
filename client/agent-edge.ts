@@ -300,7 +300,35 @@ export async function withAgentEdge(
       if (result.status !== 404) return result;
     }
   }
-  const res = await next(request);
+  let res = await next(request);
+  let targetUrl = url.href;
+  const accept = request.headers.get('Accept');
+  if (
+    [301, 307, 308].includes(res.status) &&
+    !url.pathname.endsWith('/') &&
+    res.headers.has('Location') &&
+    accept &&
+    /^\s*text\/markdown\b/i.test(accept) &&
+    !/;\s*q=0(?:\.0+)?\b/i.test(accept.split(',')[0] ?? '')
+  ) {
+    let nextUrl: URL | null = null;
+    try {
+      nextUrl = new URL(res.headers.get('Location')!, url);
+    } catch {
+      nextUrl = null;
+    }
+    if (
+      nextUrl &&
+      nextUrl.origin === url.origin &&
+      nextUrl.pathname === url.pathname + '/' &&
+      nextUrl.search === url.search &&
+      !/^\/(?:api|admin|auth|account|app)(?:\/|$)/i.test(nextUrl.pathname)
+    ) {
+      void res.body?.cancel().catch(() => {});
+      res = await next(new Request(nextUrl.href, { method: request.method, headers: request.headers }));
+      targetUrl = nextUrl.href;
+    }
+  }
   if ((request.method === 'GET' || (request.method === 'HEAD' && url.pathname.endsWith('.md'))) && res.status === 404) {
     if (
       env.ASSETS &&
@@ -337,8 +365,8 @@ export async function withAgentEdge(
   )
     return request.method === 'HEAD' ? headOnly(res) : res;
   return edge.wrap(
-    url.href,
-    request.headers.get('Accept'),
+    targetUrl,
+    accept,
     request.method,
     privateResponse(request, res),
     meta,

@@ -277,7 +277,7 @@ export async function discover(site: Site, path: string): Promise<Response | nul
     return new Response(webScript, {
       headers: {
         'Content-Type': 'application/javascript; charset=utf-8',
-        'Cache-Control': 'public, max-age=300',
+        'Cache-Control': 'public, max-age=86400',
         'X-Content-Type-Options': 'nosniff',
       },
     });

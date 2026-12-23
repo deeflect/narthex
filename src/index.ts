@@ -812,7 +812,32 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       headers.delete('Range');
       upstreamReq = new Request(request, { headers });
     }
-    const origin = await fetch(upstreamReq);
+    let origin = await fetch(upstreamReq);
+    let targetUrl = request.url;
+    if (
+      acceptsMarkdown(accept) &&
+      [301, 307, 308].includes(origin.status) &&
+      !url.pathname.endsWith('/') &&
+      origin.headers.has('Location')
+    ) {
+      let next: URL | null = null;
+      try {
+        next = new URL(origin.headers.get('Location')!, url);
+      } catch {
+        next = null;
+      }
+      if (
+        next &&
+        next.origin === url.origin &&
+        next.pathname === url.pathname + '/' &&
+        next.search === url.search &&
+        !isProtected(next.pathname, site)
+      ) {
+        void origin.body?.cancel().catch(() => {});
+        origin = await fetch(new Request(next.href, upstreamReq));
+        targetUrl = next.href;
+      }
+    }
     if (site.mdSuffix && site.markdown && url.pathname.endsWith('.md') && url.pathname !== '/auth.md' &&
         url.pathname !== '/.md' && !url.pathname.startsWith('/.well-known/') && origin.status === 200 &&
         mime(origin) === 'text/html') {
@@ -826,6 +851,6 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       origin.status === 200 && mime(origin) === 'text/html'
         ? privateResponse(request, origin)
         : origin;
-    return this.wrap(request.url, accept, request.method, res, requestMeta(request));
+    return this.wrap(targetUrl, accept, request.method, res, requestMeta(request));
   }
 }

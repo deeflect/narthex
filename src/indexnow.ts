@@ -164,7 +164,7 @@ async function runHost(store: Store, site: Site, dry: boolean): Promise<Report> 
         state.verified = keyLocation;
       }
       state.lastPost = now;
-      const response = await fetch('https://api.indexnow.org/indexnow', {
+      const response = await fetch('https://www.bing.com/indexnow', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
         body: JSON.stringify({ host: canonical, key, keyLocation, urlList: eligible }),
