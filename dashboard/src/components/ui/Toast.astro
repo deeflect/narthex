@@ -1,0 +1,53 @@
+---
+import Icon from "./Icon.astro";
+interface Props {
+  text: string;
+  shown?: boolean;
+}
+const { text, shown } = Astro.props;
+---
+
+<div class:list={["toast", { shown }]} role="status">
+  <Icon name="check" size={18} />
+  {text}
+</div>
+
+<style>
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 300px;
+    padding: 14px 16px;
+    border: 1px solid var(--foreground);
+    background: var(--background);
+    transform: translateX(-50%);
+    animation: toast 4s both;
+  }
+  .shown {
+    position: static;
+    width: 300px;
+    transform: none;
+    animation: none;
+  }
+  @keyframes toast {
+    0% {
+      opacity: 0;
+      transform: translate(-50%, 8px);
+    }
+    6%,
+    94% {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+    100% {
+      opacity: 0;
+      visibility: hidden;
+      transform: translate(-50%, 0);
+    }
+  }
+</style>

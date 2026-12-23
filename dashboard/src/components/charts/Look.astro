@@ -1,0 +1,68 @@
+---
+import type { Stats } from "../../lib/api";
+import { count, percent } from "../../lib/format";
+import { links } from "../../lib/links";
+import Panel from "../shell/Panel.astro";
+import Icon from "../ui/Icon.astro";
+interface Props {
+  look: Stats["look"];
+  query?: string;
+}
+const { look, query = "" } = Astro.props;
+const say = (l: Stats["look"][number]) => (l.reason === "small" ? `Markdown is only ${percent(l.value)} smaller` : `${count(l.value)} visits to missing pages`);
+---
+
+<Panel title="Needs a look">
+  <ul>
+    {look.map((l) => (
+      <li>
+        <a href={links.site(l.host) + query}>
+          <img src={links.icon(l.host)} alt="" width="28" height="28" loading="lazy" />
+          <span class="words">
+            <span class="strong">{l.host}</span>
+            <span class="small">{say(l)}</span>
+          </span>
+          <Icon name="chevron-right" />
+        </a>
+      </li>
+    ))}
+  </ul>
+</Panel>
+
+<style>
+  ul {
+    border-bottom: 1px solid var(--border);
+  }
+  a {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin: 0 -8px;
+    padding: 16px 8px;
+  }
+  li {
+    border-top: 1px solid var(--border);
+  }
+  img {
+    object-fit: contain;
+    overflow: hidden;
+    text-indent: 200%;
+  }
+  .words {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+  a > :global(svg) {
+    color: var(--muted-foreground);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    a:hover {
+      background: var(--muted);
+    }
+  }
+  a:active {
+    background: var(--secondary);
+  }
+</style>

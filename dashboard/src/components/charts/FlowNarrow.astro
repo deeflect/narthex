@@ -1,0 +1,141 @@
+---
+import type { Stats } from "../../lib/api";
+import { count, fold, totals } from "../../lib/format";
+import { links } from "../../lib/links";
+import AgentMark from "../ui/AgentMark.astro";
+import SiteName from "../ui/SiteName.astro";
+
+/** The same door seen from above for narrow screens: agents come down, sites are below. */
+interface Props {
+  flow: Stats["flow"];
+  agent?: string;
+  query?: string;
+}
+const { flow, agent, query = "" } = Astro.props;
+const all = totals(flow, "agent");
+const picked = agent ? all.filter((a) => a.name === agent) : all;
+const left = fold(picked, 3);
+const right = fold(totals(agent ? flow.filter((f) => f.agent === agent) : flow, "host"), 3);
+const rows = (side: typeof left) => side.top.length + (side.more ? 1 : 0);
+const down = rows(left);
+const wall = 24 + down * 44 + 24;
+const gap = 112;
+const r = gap - 6;
+const under = wall + 13 + r + 40;
+const height = under + (rows(right) - 1) * 44 + 24;
+const x = (i: number) => 20 + i * 24;
+---
+
+<div class="narrow" style={`height:${height}px`}>
+  <svg width="100%" height={height} aria-hidden="true">
+    {Array.from({ length: down }, (_, i) => (
+      <>
+        <path d={`M${x(i) - 4}.5 ${20 + i * 44}.5h8v8h-8z`} />
+        <path class="in" d={`M${x(i)}.5 ${29 + i * 44}V${wall - 2}`} />
+      </>
+    ))}
+    <line x1={gap + 12} x2="100%" y1={wall + 0.5} y2={wall + 0.5}></line>
+    <line x1={gap + 12} x2="100%" y1={wall + 12.5} y2={wall + 12.5}></line>
+    <path class="jamb" d={`M0 ${wall}h6v13h-6zM${gap} ${wall}h13v13h-13z`}></path>
+    <path d={`M${gap - 5.5} ${wall + 13}v${r - 6}M${gap + 0.5} ${wall + 13}v${r - 6}M6 ${wall + 13}A${r} ${r} 0 0 0 ${gap - 7} ${wall + 13 + r}`}></path>
+    <circle cx={gap - 2} cy={wall + 13 + r} r="5.5"></circle>
+    {Array.from({ length: rows(right) }, (_, i) => {
+      const at = x(rows(right) - 1 - i) - 4;
+      const y = under + i * 44;
+      return (
+        <>
+          <path class="out" d={`M${at} ${wall + 15}V${y - 5}`} />
+          <circle class="out" cx={at} cy={y} r="5" />
+        </>
+      );
+    })}
+  </svg>
+  <ul>
+    {left.top.map(({ name, n }, i) => (
+      <li style={`top:${2 + i * 44}px;left:${x(i) + 16}px`}>
+        <a href={`${links.overview}?agent=${encodeURIComponent(name)}`}>
+          <AgentMark name={name} size={16} />
+          <span>{name}</span>
+          <span class="mono">{count(n)}</span>
+        </a>
+      </li>
+    ))}
+    {left.more && (
+      <li style={`top:${2 + 3 * 44}px;left:${x(3) + 16}px`}>
+        <a href={links.agents + query}>
+          <span class="blank" />
+          <span>{left.more.count} more</span>
+          <span class="mono">{count(left.more.n)}</span>
+        </a>
+      </li>
+    )}
+    {right.top.map(({ name, n }, i) => (
+      <li style={`top:${under - 22 + i * 44}px;left:${x(rows(right) - 1 - i) + 12}px`}>
+        <a href={links.site(name) + query}>
+          <SiteName host={name} size={18} />
+          <span class="mono">{count(n)}</span>
+        </a>
+      </li>
+    ))}
+    {right.more && (
+      <li style={`top:${under - 22 + 3 * 44}px;left:${x(0) + 12}px`}>
+        <a href={links.sites + query}>
+          <span>{right.more.count} more</span>
+          <span class="mono">{count(right.more.n)}</span>
+        </a>
+      </li>
+    )}
+  </ul>
+</div>
+
+<style>
+  .narrow {
+    position: relative;
+    display: none;
+    max-width: 560px;
+  }
+  svg {
+    position: absolute;
+    overflow: visible;
+    fill: none;
+    stroke: var(--foreground);
+  }
+  .in {
+    stroke-dasharray: 7 6;
+  }
+  .out {
+    stroke: var(--accent);
+    stroke-width: 1.5;
+  }
+  .jamb {
+    fill: var(--foreground);
+    stroke: none;
+  }
+  circle {
+    fill: var(--background);
+  }
+  li {
+    position: absolute;
+    right: 0;
+  }
+  a {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+  }
+  a:active {
+    background: var(--secondary);
+  }
+  .blank {
+    width: 16px;
+  }
+  .mono {
+    margin-left: auto;
+  }
+  @media (width < 1100px) {
+    .narrow {
+      display: block;
+    }
+  }
+</style>

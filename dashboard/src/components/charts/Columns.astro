@@ -1,0 +1,236 @@
+---
+import type { Bucket, Stats } from "../../lib/api";
+import { axis, clock, count, every, megabytes, span, type Tip } from "../../lib/format";
+import Panel from "../shell/Panel.astro";
+import Key from "../ui/Key.astro";
+import Tips from "./Tips.astro";
+
+export type Measure = keyof Stats["kpis"];
+interface Props {
+  stats: Stats;
+  measure: Measure;
+}
+const { stats, measure } = Astro.props;
+const { buckets, bucketHours: hours, tz, counted } = stats;
+
+type Part = {
+  label: string;
+  key: NonNullable<Tip["rows"][number]["key"]>;
+  of: (b: Bucket) => number;
+};
+const parts: Record<Measure, { title: string; parts: Part[] }> = {
+  visits: {
+    title: "Visits",
+    parts: [
+      { label: "Answering someone", key: "ink", of: (b) => b.answering },
+      { label: "Building search", key: "grey", of: (b) => b.search },
+      { label: "Training", key: "outline", of: (b) => b.training },
+    ],
+  },
+  markdown: {
+    title: "Markdown pages",
+    parts: [{ label: "Markdown pages", key: "accent", of: (b) => b.markdown }],
+  },
+  smaller: {
+    title: "Page weight",
+    parts: [
+      { label: "Markdown", key: "accent", of: (b) => b.md },
+      { label: "HTML", key: "dashed", of: (b) => b.html },
+    ],
+  },
+  sentBack: {
+    title: "People sent back",
+    parts: [{ label: "People", key: "ink", of: (b) => b.sentBack }],
+  },
+  missing: {
+    title: "Missing pages",
+    parts: [{ label: "Missing pages", key: "ink", of: (b) => b.missing }],
+  },
+};
+const chart = parts[measure];
+const weight = measure === "smaller";
+// HTML and Markdown are the same page twice, so they overlap. The other parts add up.
+const height = (b: Bucket) => (weight ? b.html : chart.parts.reduce((sum, p) => sum + p.of(b), 0));
+const { top, ticks } = axis(Math.max(...buckets.map(height)));
+const show = weight ? megabytes : count;
+const short = (n: number) => (weight ? `${count(n / 1e6)}` : n < 1000 ? String(n) : `${n / 1000}K`);
+
+const at = buckets.map((b) => clock(b.t, tz));
+const labels = at.flatMap((c, i) => {
+  if (hours === 1) return c.hour % 4 === 0 ? [{ i, text: `${String(c.hour).padStart(2, "0")}:00` }] : [];
+  if (hours < 24) return c.hour === 0 ? [{ i, text: `${c.weekday} ${c.day}` }] : [];
+  return i % 5 === 0 ? [{ i, text: `${c.day} ${c.month}` }] : [];
+});
+const from = counted && measure === "visits" ? buckets.filter((b) => b.t <= counted.at).length : 0;
+const share = (i: number) => `${((i * 100) / buckets.length).toFixed(2)}%`;
+const tip = (b: Bucket) =>
+  JSON.stringify({
+    title: span(b.t, hours, tz),
+    rows: chart.parts.map((p) => ({ label: p.label, value: show(p.of(b)), key: p.key })),
+  } satisfies Tip);
+---
+
+<Panel title={`${chart.title} ${every(hours)}${weight ? ", MB" : ""}`}>
+  {chart.parts.length > 1 && <Key slot="end" items={chart.parts} />}
+  <Tips label={`${chart.title} ${every(hours)}`}>
+    <div class="chart">
+      {ticks.map((t, i) => (
+        <div class:list={["tick", { base: t === 0, odd: ticks.length > 4 && i % 2 }]} style={`bottom:${(t / top) * 100}%`}>
+          <span class="mono-small wide">{weight ? count(t / 1e6) : count(t)}</span>
+          <span class="mono-small narrow">{short(t)}</span>
+        </div>
+      ))}
+      <div class="columns">
+        {buckets.map((b) => (
+          <div class="column" role="img" aria-label={`${span(b.t, hours, tz)}: ${show(height(b))}`} data-tip={tip(b)}>
+            <div class:list={["stack", { weight }]} style={`height:${((height(b) / top) * 100).toFixed(2)}%`}>
+              {chart.parts.map((p) => (
+                <span data-key={p.key} style={`height:${((p.of(b) / Math.max(1, height(b))) * 100).toFixed(2)}%`} />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div class="days">
+        {counted && from > 0 && (
+          <div class:list={["counted small", { early: from < buckets.length / 3 }]} style={`left:${share(from)}`}>
+            {`${counted.agents} more ${counted.agents === 1 ? "agent" : "agents"} counted`}
+          </div>
+        )}
+        {labels.map((l, i) => (
+          <span class:list={["small", { odd: i % 2, late: l.i / buckets.length > 0.85 }]} style={`left:${share(l.i)}`}>
+            {l.text}
+          </span>
+        ))}
+      </div>
+    </div>
+  </Tips>
+</Panel>
+
+<style>
+  .chart {
+    --axis: 52px;
+    position: relative;
+    height: 260px;
+    margin: 8px 0 16px;
+  }
+  .tick {
+    position: absolute;
+    right: 0;
+    left: var(--axis);
+    border-top: 1px solid var(--border);
+  }
+  .base {
+    border-color: var(--foreground);
+  }
+  .tick span {
+    position: absolute;
+    top: -10px;
+    right: calc(100% + 10px);
+  }
+  .narrow {
+    display: none;
+  }
+  .columns,
+  .days {
+    position: absolute;
+    inset: 0 0 0 var(--axis);
+  }
+  .columns {
+    display: flex;
+  }
+  .column {
+    display: flex;
+    flex: 1;
+    align-items: flex-end;
+    justify-content: center;
+    min-width: 0;
+    outline-offset: -1px;
+  }
+  .column[data-on] {
+    background: var(--muted);
+  }
+  .stack {
+    display: flex;
+    flex-direction: column-reverse;
+    width: calc(100% - 7px);
+    max-width: 40px;
+  }
+  .stack span {
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--background);
+  }
+  .stack span:first-child {
+    border-bottom: 0;
+  }
+  [data-key="ink"] {
+    background: var(--foreground);
+  }
+  [data-key="grey"] {
+    background: var(--chart-2);
+  }
+  [data-key="accent"] {
+    background: var(--accent);
+  }
+  .stack [data-key="outline"] {
+    border-bottom: 0;
+    box-shadow: inset 0 0 0 1px var(--muted-foreground);
+  }
+  .weight {
+    display: grid;
+    align-items: end;
+  }
+  .weight span {
+    grid-area: 1 / 1;
+  }
+  .weight [data-key="dashed"] {
+    border: 1px dashed var(--border-strong);
+    border-bottom: 0;
+  }
+  .days {
+    pointer-events: none;
+  }
+  .counted {
+    position: absolute;
+    height: 100%;
+    padding-right: 8px;
+    border-right: 1px dashed var(--muted-foreground);
+    white-space: nowrap;
+    transform: translateX(-100%);
+  }
+  .early {
+    padding: 0 0 0 8px;
+    border-right: 0;
+    border-left: 1px dashed var(--muted-foreground);
+    transform: none;
+  }
+  .days span {
+    position: absolute;
+    top: calc(100% + 8px);
+    white-space: nowrap;
+  }
+  @media (width < 768px) {
+    .chart {
+      --axis: 36px;
+      height: 180px;
+    }
+    .wide {
+      display: none;
+    }
+    .narrow {
+      display: inline;
+    }
+    .stack {
+      width: calc(100% - 2px);
+    }
+    .days span,
+    .counted {
+      font-size: 12px;
+    }
+    .odd > .narrow,
+    .days .odd,
+    .days .late {
+      display: none;
+    }
+  }
+</style>

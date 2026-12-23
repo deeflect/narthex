@@ -1,0 +1,87 @@
+---
+import Door from "../ui/Door.astro";
+/** Nothing to show, and the one thing to do about it. Shut: nothing can come in yet. */
+interface Props {
+  title: string;
+  text?: string;
+  shut?: boolean;
+  /** Under a page title it is a heading, not the page's own title. */
+  under?: boolean;
+}
+const { title, text, shut, under } = Astro.props;
+const Title = under ? "h2" : "h1";
+---
+
+<section class:list={["empty", { under }]}>
+  <div class="words">
+    <Title class="title">{title}</Title>
+    {text && <p class="quiet">{text}</p>}
+    <div class="way-out">
+      <slot />
+    </div>
+  </div>
+  <Door class="tall" height={under ? 420 : 520} top={under ? 131 : 180} bottom={under ? 291 : 340} shut={shut} />
+  <Door class="wide" across height={600} top={220} bottom={380} shut={shut} />
+</section>
+
+<style>
+  .empty {
+    display: grid;
+    grid-template-columns: 649px 1fr;
+    align-items: center;
+    padding: 56px 0;
+  }
+  .under {
+    grid-template-columns: 1012px 1fr;
+    padding: 0 0 64px;
+    border-top: 1px solid var(--foreground);
+  }
+  .words {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 520px;
+  }
+  .under .title {
+    font-size: 28px;
+    line-height: 36px;
+  }
+  .way-out {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 24px;
+    margin-top: 16px;
+  }
+  .empty > :global(.wide) {
+    display: none;
+  }
+  @media (width < 1280px) {
+    .empty {
+      grid-template-columns: minmax(0, 1fr) 260px;
+      gap: 48px;
+    }
+  }
+  @media (width < 768px) {
+    .empty {
+      display: block;
+      margin: 0 calc(-1 * var(--gutter));
+      padding: 40px var(--gutter);
+      overflow: hidden;
+    }
+    .under {
+      margin: 0;
+      padding: 32px 0 40px;
+    }
+    .empty > :global(.tall) {
+      display: none;
+    }
+    .empty > :global(.wide) {
+      position: relative;
+      left: 50%;
+      display: block;
+      margin-top: 72px;
+      transform: translateX(-50%);
+    }
+  }
+</style>

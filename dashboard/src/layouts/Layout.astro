@@ -1,0 +1,26 @@
+---
+import "../styles/tokens.css";
+import "../styles/base.css";
+import "../styles/parts.css";
+interface Props {
+  title: string;
+  /** Forces one theme. Left out, the page follows the system. */
+  theme?: "light" | "dark";
+}
+const { title, theme } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en" data-theme={theme}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>{title === "Narthex" ? title : `${title} · Narthex`}</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/familjen-grotesk-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>

@@ -1,0 +1,62 @@
+---
+import type { Door } from "../../lib/api";
+import Panel from "../shell/Panel.astro";
+import Icon from "../ui/Icon.astro";
+interface Props {
+  doors: Door[];
+}
+const { doors } = Astro.props;
+---
+
+<Panel title="Open to agents">
+  <ul>
+    {doors.map((d) => (
+      <li>
+        <span class="name">{d.name}</span>
+        <span class="mono quiet path">{d.path}</span>
+        <span class:list={["small state", { on: d.on }]}>
+          {d.on && <Icon name="check" />}
+          {d.on ? "On" : "Off"}
+        </span>
+      </li>
+    ))}
+  </ul>
+</Panel>
+
+<style>
+  ul {
+    border-top: 1px solid var(--border);
+  }
+  li {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr) auto;
+    align-items: center;
+    min-height: 57px;
+    border-bottom: 1px solid var(--border);
+  }
+  .path {
+    overflow-wrap: anywhere;
+  }
+  .state {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .on {
+    color: var(--foreground);
+  }
+  @media (width < 768px) {
+    li {
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: 12px;
+      padding: 10px 0;
+    }
+    .path {
+      grid-row: 2;
+    }
+    .state {
+      grid-row: 1 / 3;
+      grid-column: 2;
+    }
+  }
+</style>

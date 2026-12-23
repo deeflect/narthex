@@ -99,7 +99,7 @@ if (existsSync(exampleCf) && !existsSync(configPath)) {
     ? `      triggers.fetch({ pattern: '${host}/*', zone: '${zone}' }),`
     : "      // triggers.fetch({ pattern: 'example.com/*', zone: 'example.com' }),";
   const cfg = [
-    "import { defineConfig, triggers } from 'cf/config';",
+    "import { bindings, defineConfig, triggers } from 'cf/config';",
     '',
     'export default defineConfig({',
     '  worker: {',
@@ -109,7 +109,12 @@ if (existsSync(exampleCf) && !existsSync(configPath)) {
     '    workersDev: false,',
     '    previewUrls: false,',
     '    observability: { enabled: true, headSamplingRate: 0.1 },',
+    '    env: {',
+    "      AGENT_TELEMETRY: bindings.analyticsEngineDataset({ name: 'agent_edge_events' }),",
+    '      INDEXNOW_STATE: bindings.kv(),',
+    '    },',
     '    triggers: [',
+    "      triggers.scheduled({ schedule: '0 7 * * *' }),",
     triggerLine,
     '    ],',
     '  },',

@@ -1,0 +1,105 @@
+---
+import type { Page, Stats } from "../../lib/api";
+import { totals } from "../../lib/format";
+import { links } from "../../lib/links";
+import Bars from "../charts/Bars.astro";
+import Doors from "../charts/Doors.astro";
+import Numbers from "../charts/Numbers.astro";
+import Reader from "../charts/Reader.astro";
+import PageTitle from "../shell/PageTitle.astro";
+import Panel from "../shell/Panel.astro";
+import Section from "../shell/Section.astro";
+import Button from "../ui/Button.astro";
+import Field from "../ui/Field.astro";
+import Message from "../ui/Message.astro";
+import Period from "../ui/Period.astro";
+import Empty from "./Empty.astro";
+
+interface Props {
+  host: string;
+  stats: Stats;
+  /** The page being read, or why it can't be. */
+  page?: Page | { error: string };
+  path?: string;
+}
+const { host, stats, page, path = "/" } = Astro.props;
+const { period, pages, missingPages = [], doors = [], kpis } = stats;
+const here = links.site(host);
+const agents = totals(stats.flow, "agent").map(({ name, n }) => ({ agent: name, n }));
+const quietSite = kpis.visits.value === 0 && kpis.markdown.value === 0;
+const other = missingPages.find((m) => m.path === null);
+---
+
+<PageTitle text={host} icon={links.icon(host)} back={{ label: "Sites", href: links.sites }}>
+  <Period current={period} path={here} />
+  <Button class="open" tone="outline" trailing="arrow-up-right" href={`https://${host}/`} target="_blank" rel="noreferrer">Open site</Button>
+</PageTitle>
+{quietSite ? (
+  <Empty under title="No agents came in this time">
+    {period !== "30d" && (
+      <Button tone="outline" href={`${here}?period=30d`}>
+        Show 30 days
+      </Button>
+    )}
+  </Empty>
+) : (
+  <>
+    <Section label="Numbers" rule={false}>
+      <Numbers stats={stats} />
+    </Section>
+    <Section label="What an agent reads" close>
+      <form class="read" method="get" action={here}>
+        {period !== "7d" && <input type="hidden" name="period" value={period} />}
+        <Field class="grow" label="Page" name="path" value={path} lead={host} pattern="/.*" title="Starts with /" required />
+        <Button type="submit">Read page</Button>
+      </form>
+      {page && ("error" in page ? <Message text={page.error} /> : <Reader page={page} />)}
+    </Section>
+    <Section label="Doors and visitors" split={agents.length > 0 ? "480px" : undefined}>
+      <Doors doors={doors} />
+      {agents.length > 0 && (
+        <Panel title="Who came" gap={12}>
+          <Bars rows={agents} names={112} plain />
+        </Panel>
+      )}
+    </Section>
+    {(pages.top.length > 0 || missingPages.length > 0) && (
+      <Section label="Pages" split={pages.top.length > 0 && missingPages.length > 0 ? "480px" : undefined}>
+        {pages.top.length > 0 && (
+          <Panel title="Top pages">
+            <Bars rows={pages.top.map(({ path: at, n }) => ({ path: at, n }))} rest={{ label: "Unnamed pages", n: pages.unnamed }} names={160} />
+          </Panel>
+        )}
+        {missingPages.length > 0 && (
+          <Panel title="Missing pages">
+            <Bars
+              rows={missingPages.flatMap((m) => (m.path === null ? [] : [{ path: m.path, n: m.n }]))}
+              rest={other && { label: "Other paths", n: other.n }}
+              names={320}
+              bare
+            />
+          </Panel>
+        )}
+      </Section>
+    )}
+  </>
+)}
+
+<style>
+  .read {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .read :global(.grow) {
+    flex: 1;
+  }
+  .read + :global(.message) {
+    margin-top: 24px;
+  }
+  @media (width < 768px) {
+    :global(.controls > .open) {
+      display: none;
+    }
+  }
+</style>

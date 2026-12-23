@@ -1,0 +1,35 @@
+---
+/** A chart key. The same swatch appears in hover cards. */
+interface Props {
+  items: { label: string; key: "ink" | "grey" | "outline" | "dashed" | "accent" }[];
+}
+const { items } = Astro.props;
+---
+
+<ul class="key small">
+  {items.map((item) => (
+    <li>
+      <span class="swatch" data-key={item.key} />
+      {item.label}
+    </li>
+  ))}
+</ul>
+
+<style>
+  .key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 24px;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  @media (width < 768px) {
+    .key {
+      column-gap: 16px;
+    }
+  }
+</style>

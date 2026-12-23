@@ -1,0 +1,247 @@
+---
+import type { Stats } from "../../lib/api";
+import { count, fold, totals } from "../../lib/format";
+import { links } from "../../lib/links";
+import AgentMark from "../ui/AgentMark.astro";
+import Door from "../ui/Door.astro";
+import SiteName from "../ui/SiteName.astro";
+import FlowNarrow from "./FlowNarrow.astro";
+
+/** Who came, through the door, and where they went. */
+interface Props {
+  flow: Stats["flow"];
+  /** One agent picked: the others fade, and the right side is only its sites. */
+  agent?: string;
+  /** Kept on every link, so a picked agent stays in the same period. */
+  query?: string;
+}
+const { flow, agent, query = "" } = Astro.props;
+const left = fold(totals(flow, "agent"), 7);
+const right = fold(totals(agent ? flow.filter((f) => f.agent === agent) : flow, "host"), 7);
+
+const step = 56;
+const rows = (side: typeof left) => side.top.length + (side.more ? 1 : 0);
+const height = Math.max(5, rows(left), rows(right)) * step + 8;
+const middle = height / 2;
+const lane = (i: number, k: number) => middle - 2.5 + (i - (k - 1) / 2) * 18;
+const row = (i: number, k: number) => middle + (i - (k - 1) / 2) * step + 0.5;
+const lines = (k: number) => Array.from({ length: k }, (_, i) => ({ y: row(i, k), g: lane(i, k) }));
+const pick = (name: string) => `${links.overview}?${new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(query)), agent: name })}`;
+const faded = (name: string) => agent !== undefined && name !== agent;
+---
+
+<narthex-door>
+  <div class="flow" style={`height:${height}px;--step:${step}px`}>
+    <ul class="side">
+      {left.top.map(({ name, n }) => (
+        <li>
+          <a class:list={["row", { faded: faded(name), picked: name === agent }]} href={pick(name)}>
+            <AgentMark name={name} />
+            <span>{name}</span>
+            <span class="mono">{count(n)}</span>
+          </a>
+        </li>
+      ))}
+      {left.more && (
+        <li>
+          <a class:list={["row", { faded: agent }]} href={links.agents + query}>
+            <span class="gap" />
+            <span>{left.more.count} more</span>
+            <span class="mono">{count(left.more.n)}</span>
+          </a>
+        </li>
+      )}
+    </ul>
+    <div class="lines arriving">
+      <svg viewBox={`0 0 375 ${height}`} preserveAspectRatio="none" aria-hidden="true">
+        {lines(rows(left)).map(({ y, g }, i) => (
+          <path class:list={{ faded: faded(left.top[i]?.name ?? "") }} d={`M0 ${y}H28C128 ${y} 128 ${g} 228 ${g}H375`} />
+        ))}
+      </svg>
+      {lines(rows(left)).map(({ y }, i) => (
+        <i class:list={["start", { faded: faded(left.top[i]?.name ?? "") }]} style={`top:${y - 4}px`} />
+      ))}
+    </div>
+    <div class="wall">
+      <Door height={height} top={middle - 80} bottom={middle + 80} />
+    </div>
+    <div class="lines leaving">
+      <svg viewBox={`0 0 375 ${height}`} preserveAspectRatio="none" aria-hidden="true">
+        {lines(rows(right)).map(({ y, g }) => (
+          <path d={`M0 ${g}H185C280 ${g} 280 ${y} 375 ${y}`} />
+        ))}
+      </svg>
+      {lines(rows(right)).map(({ y }) => (
+        <i class="end" style={`top:${y - 5.5}px`} />
+      ))}
+    </div>
+    <ul class="side">
+      {right.top.map(({ name, n }) => (
+        <li>
+          <a class="row" href={links.site(name) + query}>
+            <SiteName host={name} />
+            <span class="mono">{count(n)}</span>
+          </a>
+        </li>
+      ))}
+      {right.more && (
+        <li>
+          <a class="row" href={links.sites + query}>
+            <span>{right.more.count} more</span>
+            <span class="mono">{count(right.more.n)}</span>
+          </a>
+        </li>
+      )}
+    </ul>
+  </div>
+  <FlowNarrow flow={flow} agent={agent} query={query} />
+</narthex-door>
+
+<script>
+  import "../../scripts/door";
+</script>
+
+<style>
+  narthex-door {
+    display: block;
+    margin-top: 12px;
+  }
+  .flow {
+    display: grid;
+    grid-template-columns: 244px minmax(0, 1fr) 15px minmax(0, 1fr) 244px;
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .side li {
+    height: var(--step);
+    padding: 6px 0;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 44px;
+    margin: 0 -8px;
+    padding: 0 8px;
+  }
+  .row .mono {
+    margin-left: auto;
+  }
+  .row > span:not(.mono, .gap) {
+    white-space: nowrap;
+  }
+  .gap {
+    width: 18px;
+  }
+  .picked {
+    font-weight: 500;
+  }
+  .row.faded {
+    color: var(--muted-foreground);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .row:hover {
+      background: var(--muted);
+      color: var(--foreground);
+    }
+  }
+  .row:active {
+    background: var(--secondary);
+  }
+  .lines {
+    position: relative;
+  }
+  .lines svg {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    fill: none;
+  }
+  .lines path {
+    vector-effect: non-scaling-stroke;
+  }
+  .arriving svg {
+    left: 28px;
+    width: calc(100% - 30px);
+    stroke: var(--foreground);
+    stroke-dasharray: 7 6;
+  }
+  .arriving .faded {
+    opacity: 0.18;
+  }
+  .leaving svg {
+    left: 2px;
+    width: calc(100% - 30px);
+    stroke: var(--accent);
+    stroke-width: 1.5;
+  }
+  i {
+    position: absolute;
+  }
+  .start {
+    left: 20px;
+    width: 9px;
+    height: 9px;
+    border: 1px solid var(--foreground);
+  }
+  .end {
+    right: 17px;
+    width: 11px;
+    height: 11px;
+    border: 1.5px solid var(--accent);
+    border-radius: 50%;
+  }
+  .wall {
+    width: 15px;
+  }
+  @media (width < 1100px) {
+    .flow {
+      display: none;
+    }
+  }
+</style>
+<style is:global>
+  /* Arrive, swing, receive: once, when the page first has numbers. */
+  @media (prefers-reduced-motion: no-preference) {
+    .opening .arriving {
+      animation: uncover var(--arrive) both;
+    }
+    .opening .leaf {
+      animation: swing var(--swing) 800ms both;
+    }
+    .opening .arc {
+      stroke-dasharray: 1;
+      animation: trace var(--swing) 800ms both;
+    }
+    .opening .leaving {
+      animation: uncover var(--receive) 1400ms both;
+    }
+  }
+  .waiting :is(.arriving, .leaf, .arc, .leaving) {
+    animation-play-state: paused !important;
+  }
+  @keyframes uncover {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+  @keyframes swing {
+    from {
+      transform: rotate(-90deg);
+    }
+  }
+  @keyframes trace {
+    from {
+      stroke-dashoffset: -1;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+</style>

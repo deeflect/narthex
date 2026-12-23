@@ -1,0 +1,77 @@
+---
+import type { Stats } from "../../lib/api";
+import { count, periodTitle } from "../../lib/format";
+import { links } from "../../lib/links";
+import Bars from "../charts/Bars.astro";
+import Flow from "../charts/Flow.astro";
+import Heat from "../charts/Heat.astro";
+import Look from "../charts/Look.astro";
+import Numbers from "../charts/Numbers.astro";
+import SentBack from "../charts/SentBack.astro";
+import Weight from "../charts/Weight.astro";
+import PageTitle from "../shell/PageTitle.astro";
+import Panel from "../shell/Panel.astro";
+import Section from "../shell/Section.astro";
+import Button from "../ui/Button.astro";
+import Period from "../ui/Period.astro";
+import SiteMenu from "../ui/SiteMenu.astro";
+
+interface Props {
+  stats: Stats;
+  /** Every site, for the menu. */
+  hosts: string[];
+  /** Follows one agent through the door. */
+  agent?: string;
+}
+const { stats, hosts, agent } = Astro.props;
+const query = stats.period === "7d" ? "" : `?period=${stats.period}`;
+const own = agent ? stats.flow.filter((f) => f.agent === agent) : [];
+const visits = own.reduce((sum, f) => sum + f.n, 0);
+const places = new Set(own.map((f) => f.host)).size;
+const { pages, heat, look, sentBack } = stats;
+---
+
+{agent ? (
+  <>
+    <PageTitle text={`${count(visits)} visits from ${agent}`} more={`to ${places} ${places === 1 ? "site" : "sites"}`}>
+      <Button tone="outline" href={links.overview + query}>
+        Show all agents
+      </Button>
+    </PageTitle>
+    <Section label="Who went where">
+      <Flow flow={stats.flow} agent={agent} query={query} />
+    </Section>
+  </>
+) : (
+  <>
+    <PageTitle text={periodTitle[stats.period]}>
+      <SiteMenu hosts={hosts} query={query} />
+      <Period current={stats.period} path={links.overview} />
+    </PageTitle>
+    <Section label="Numbers" rule={false}>
+      <Numbers stats={stats} />
+    </Section>
+    <Section label="Who went where">
+      <Panel title="Who went where">
+        <Flow flow={stats.flow} query={query} />
+      </Panel>
+    </Section>
+    {pages.top.length > 0 && (
+      <Section label="Top pages">
+        <Panel title="Top pages">
+          <Bars names={360} rows={pages.top.map((p) => ({ ...p, href: links.site(p.host) + query }))} rest={{ label: "Unnamed pages", n: pages.unnamed }} />
+        </Panel>
+      </Section>
+    )}
+    {(heat || look.length > 0) && (
+      <Section label="Hours and sites to look at" split={heat && look.length > 0 ? "384px" : undefined}>
+        {heat && <Heat heat={heat} />}
+        {look.length > 0 && <Look look={look} query={query} />}
+      </Section>
+    )}
+    <Section label="Page weight and people sent back" split={sentBack.hosts.length > 0 ? "384px" : undefined}>
+      <Weight stats={stats} />
+      {sentBack.hosts.length > 0 && <SentBack sentBack={sentBack} query={query} />}
+    </Section>
+  </>
+)}

@@ -1,0 +1,77 @@
+---
+/** Native dialog: Esc and a click outside close it, and focus goes back where it was. */
+interface Props {
+  id: string;
+  title: string;
+  text?: string;
+  /** Draws it in place on the system boards. */
+  shown?: boolean;
+}
+const { id, title, text, shown } = Astro.props;
+---
+
+<dialog id={id} class:list={["dialog", { shown }]} open={shown} aria-labelledby={`${id}-title`} closedby="any">
+  <div class="words">
+    <h2 id={`${id}-title`}>{title}</h2>
+    {text && <p class="quiet">{text}</p>}
+  </div>
+  <slot />
+</dialog>
+
+<style>
+  .dialog {
+    width: min(440px, calc(100vw - 32px));
+    margin: auto;
+    padding: 28px;
+    border: 1px solid var(--foreground);
+    background: var(--background);
+    color: var(--foreground);
+    opacity: 0;
+    transform: scale(0.97);
+    transition:
+      opacity 150ms ease-out,
+      transform 150ms ease-out,
+      overlay 150ms allow-discrete,
+      display 150ms allow-discrete;
+  }
+  .dialog[open] {
+    opacity: 1;
+    transform: none;
+    transition-duration: 220ms;
+  }
+  @starting-style {
+    .dialog[open] {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+  .dialog::backdrop {
+    background: rgb(from var(--foreground) r g b / 0.24);
+  }
+  .shown {
+    position: static;
+    margin: 0;
+  }
+  .words {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 24px;
+  }
+  h2 {
+    font-size: 24px;
+    font-weight: 500;
+    line-height: 32px;
+    letter-spacing: -0.01em;
+  }
+  .dialog :global(.actions) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dialog {
+      transform: none;
+    }
+  }
+</style>

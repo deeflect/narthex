@@ -1,0 +1,44 @@
+---
+import { marks } from "../../lib/marks";
+/** An agent's mark in the text colour. Unknown agents keep the space, so names stay aligned. */
+interface Props {
+  name: string;
+  size?: number;
+}
+const { name, size = 18 } = Astro.props;
+const mark = marks[name];
+---
+
+{mark ? (
+  <svg width={size} height={size} viewBox={mark.box} fill="currentColor" aria-hidden="true">
+    <g transform={mark.shift}>
+      {mark.d.map((d) => (
+        <path d={d} />
+      ))}
+    </g>
+  </svg>
+) : name === "Keenable" ? (
+  <img src="/keenable.png" alt="" width={size} height={size} />
+) : (
+  <span style={`width:${size}px`} />
+)}
+
+<style>
+  img {
+    filter: grayscale(1) contrast(1.6);
+    mix-blend-mode: multiply;
+  }
+  span {
+    flex-shrink: 0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme="light"])) img {
+      filter: grayscale(1) contrast(1.6) invert(1);
+      mix-blend-mode: screen;
+    }
+  }
+  :global([data-theme="dark"]) img {
+    filter: grayscale(1) contrast(1.6) invert(1);
+    mix-blend-mode: screen;
+  }
+</style>

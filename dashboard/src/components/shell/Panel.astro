@@ -1,0 +1,32 @@
+---
+/** A heading, what it needs on its right, and its content. */
+interface Props {
+  title: string;
+  gap?: number;
+}
+const { title, gap = 20 } = Astro.props;
+---
+
+<div class="panel" style={`--gap:${gap}px`}>
+  <div class="top">
+    <h2 class="heading">{title}</h2>
+    <slot name="end" />
+  </div>
+  <slot />
+</div>
+
+<style>
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+    min-width: 0;
+  }
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 24px;
+  }
+</style>

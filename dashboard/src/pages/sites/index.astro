@@ -1,0 +1,38 @@
+---
+import Sites from "../../components/screens/Sites.astro";
+import PageTitle from "../../components/shell/PageTitle.astro";
+import Period from "../../components/ui/Period.astro";
+import App from "../../layouts/App.astro";
+import type { ErrorCode, SiteRow } from "../../lib/api";
+import { links } from "../../lib/links";
+import { Failure } from "../../../worker/analytics";
+import { periodOf, sites } from "../../../worker/data";
+import ChartError from "../_parts/ChartError.astro";
+import Unavailable from "../_parts/Unavailable.astro";
+
+const period = periodOf(Astro.url);
+const again = links.sites + (period === "7d" ? "" : `?period=${period}`);
+let rows: SiteRow[] | null = null;
+let code: ErrorCode | null = null;
+try {
+  rows = await sites(period);
+} catch (error) {
+  code = error instanceof Failure ? error.code : "stats_down";
+}
+const unavailable = code === "token_missing" || code === "token_refused";
+---
+
+<App title="Sites" active="Sites">
+  {unavailable ? (
+    <Unavailable again={again} />
+  ) : rows ? (
+    <Sites sites={rows} period={period} />
+  ) : (
+    <>
+      <PageTitle text="Sites">
+        <Period current={period} path={links.sites} />
+      </PageTitle>
+      <ChartError again={again} />
+    </>
+  )}
+</App>

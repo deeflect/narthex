@@ -1,0 +1,27 @@
+---
+import type { Tip } from "../../lib/format";
+/** The hover card drawn in place, for the system board. The live one is built by scripts/tips.ts. */
+interface Props {
+  tip: Tip;
+}
+const { tip } = Astro.props;
+---
+
+<div class="tip still" data-shown>
+  <span class="tip-title">{tip.title}</span>
+  {tip.rows.map((row) => (
+    <div class="tip-row">
+      <span class="small">
+        {row.key && <span class="swatch" data-key={row.key} />}
+        {row.label}
+      </span>
+      <span class="mono">{row.value}</span>
+    </div>
+  ))}
+</div>
+
+<style>
+  .still {
+    position: static;
+  }
+</style>

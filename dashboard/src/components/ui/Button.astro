@@ -1,0 +1,145 @@
+---
+import type { HTMLAttributes } from "astro/types";
+import type { IconName } from "../../lib/icons";
+import Icon from "./Icon.astro";
+
+/** A link when it has `href`, otherwise a button. */
+interface Props extends HTMLAttributes<"button"> {
+  tone?: "primary" | "outline" | "plain";
+  size?: "large" | "medium" | "small";
+  icon?: IconName;
+  trailing?: IconName;
+  href?: string;
+  target?: "_blank";
+  rel?: string;
+  busy?: boolean;
+  /** Shows one state on the system boards. */
+  state?: "hover" | "focus" | "pressed";
+}
+const { tone = "primary", size = "medium", icon, trailing, href, busy, state, class: extra, type = "button", ...rest } = Astro.props;
+const Tag = href ? "a" : "button";
+const own = href ? { href } : { type };
+---
+
+<Tag class:list={["button", tone, size, extra]} data-state={state} aria-busy={busy ? "true" : undefined} {...own} {...rest}>
+  {(busy || (type === "submit" && icon)) && <span class="spinner" aria-hidden="true" />}
+  {icon && <Icon name={icon} size={size === "large" ? 18 : 16} />}
+  <slot />
+  {trailing && <Icon name={trailing} />}
+</Tag>
+
+<style>
+  .button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 20px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background-color var(--hover),
+      transform var(--hover);
+  }
+  .large {
+    width: 100%;
+    height: 52px;
+  }
+  .small {
+    height: 36px;
+    padding: 0 16px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  /* The tap area stays 44px when the pill is 36. */
+  .small::after {
+    content: "";
+    position: absolute;
+    inset: -5px 0;
+  }
+  .primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .outline {
+    border-color: var(--border-strong);
+    color: var(--foreground);
+  }
+  .plain,
+  .button.small {
+    color: var(--foreground);
+  }
+  .button.small.primary {
+    color: var(--primary-foreground);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .primary:hover {
+      background: var(--primary-hover);
+    }
+    .outline:hover,
+    .plain:hover {
+      background: var(--muted);
+    }
+  }
+  .primary:active,
+  .primary:is([data-state="hover"], [data-state="pressed"]) {
+    background: var(--primary-hover);
+  }
+  .outline[data-state="hover"] {
+    background: var(--muted);
+  }
+  .outline:active,
+  .plain:active,
+  .outline[data-state="pressed"] {
+    background: var(--secondary);
+  }
+  .button:active,
+  .button[data-state="pressed"] {
+    transform: scale(0.97);
+  }
+  .button:disabled {
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    pointer-events: none;
+  }
+  .button.outline:disabled {
+    background: none;
+    border-color: var(--border);
+  }
+  .button[aria-busy="true"] {
+    pointer-events: none;
+  }
+  /* The spinner takes the icon's place, so a script only has to say it is busy. */
+  .button:not([aria-busy="true"]) .spinner,
+  .button[aria-busy="true"] .spinner + :global(svg) {
+    display: none;
+  }
+  .spinner {
+    width: 14px;
+    height: 14px;
+    border: 1.75px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: turn 800ms linear infinite;
+  }
+  @keyframes turn {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .button {
+      transition-property: background-color;
+    }
+    .button:active {
+      transform: none;
+    }
+    .spinner {
+      animation-duration: 2.4s;
+    }
+  }
+</style>

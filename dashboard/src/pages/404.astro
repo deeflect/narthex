@@ -1,0 +1,12 @@
+---
+import Empty from "../components/screens/Empty.astro";
+import Button from "../components/ui/Button.astro";
+import App from "../layouts/App.astro";
+import { links } from "../lib/links";
+---
+
+<App title="Page not found" active="Overview">
+  <Empty title="Page not found">
+    <Button href={links.overview}>Go to overview</Button>
+  </Empty>
+</App>

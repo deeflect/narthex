@@ -1,0 +1,57 @@
+---
+import Settings from "../components/screens/Settings.astro";
+import Message from "../components/ui/Message.astro";
+import App from "../layouts/App.astro";
+import { settings, zone } from "../../worker/data";
+import { cookie, owner } from "../../worker/owner";
+
+const token = Astro.locals.token!;
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("do");
+  if (action === "remove-passkey") {
+    const id = form.get("id");
+    const failed = await owner().remove(typeof id === "string" ? id : null);
+    if (failed) return Astro.redirect(`/settings?error=${failed.error}`, 303);
+    if ((await owner().state(token)) !== "in") {
+      return new Response(null, { status: 303, headers: { Location: "/sign-in", "Set-Cookie": cookie("") } });
+    }
+    return Astro.redirect("/settings?done=passkey-removed", 303);
+  }
+  if (action === "sign-out-others") {
+    await owner().clearOthers(token);
+    return Astro.redirect("/settings?done=signed-out-others", 303);
+  }
+  return Astro.redirect("/settings?error=bad_request", 303);
+}
+
+const doneWords: Record<string, string> = {
+  "passkey-added": "Passkey added",
+  "passkey-removed": "Passkey removed",
+  "signed-out-others": "Signed out everywhere else",
+};
+const errorWords: Record<string, string> = {
+  last_passkey: "You can’t remove your last passkey",
+  already_here: "This device already has a passkey",
+  expired: "That took too long. Try again",
+  not_found: "That passkey isn’t here",
+  bad_request: "That didn’t work. Try again",
+  failed: "That didn’t work. Try again",
+};
+const asked = Astro.url.searchParams;
+const doneKey = asked.get("done");
+const errorKey = asked.get("error");
+const done = doneKey ? doneWords[doneKey] : undefined;
+const error = errorKey ? (errorWords[errorKey] ?? "That didn’t work. Try again") : undefined;
+const data = await settings(token);
+const now = new Date().toISOString();
+const tz = zone(Astro.request);
+---
+
+<App title="Settings" active="Settings">
+  {error && <Message text={error} />}
+  <Settings settings={data} now={now} tz={tz} done={done} />
+</App>
+<script>
+  import "../scripts/passkey";
+</script>

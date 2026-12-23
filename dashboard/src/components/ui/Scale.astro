@@ -1,0 +1,24 @@
+---
+/** HTML is the dashed outline, Markdown the solid part, to scale. */
+interface Props {
+  /** How much smaller Markdown is, in percent. */
+  smaller: number;
+}
+const { smaller } = Astro.props;
+---
+
+<span class="scale" aria-hidden="true">
+  <span style={`width:${Math.max(1, 100 - smaller).toFixed(1)}%`}></span>
+</span>
+
+<style>
+  .scale {
+    display: flex;
+    width: 100%;
+    height: 12px;
+    border: 1px dashed var(--border-strong);
+  }
+  .scale span {
+    background: var(--accent);
+  }
+</style>

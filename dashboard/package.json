@@ -1,0 +1,38 @@
+{
+  "name": "narthex-dashboard",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "check": "astro check && oxlint --deny-warnings src worker && oxfmt --check src worker",
+    "build": "astro build",
+    "test": "npm run check && node --test test/*.test.mjs",
+    "test:browser": "test/browser.sh",
+    "format": "oxfmt --write src worker",
+    "setup-code": "node scripts/setup.mjs --code",
+    "token": "node scripts/setup.mjs --token",
+    "setup": "node scripts/setup.mjs",
+    "deploy": "cf deploy"
+  },
+  "dependencies": {
+    "@astrojs/cloudflare": "15.0.0",
+    "@simplewebauthn/browser": "14.2.0",
+    "@simplewebauthn/server": "14.2.1",
+    "astro": "7.5.3"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@cloudflare/workers-types": "latest",
+    "cf": "^1.1.0",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "~5.9.3"
+  },
+  "overrides": {
+    "@emnapi/runtime": "2.0.0-beta.3"
+  }
+}

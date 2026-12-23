@@ -1,0 +1,129 @@
+---
+import { links } from "../../lib/links";
+import Logo from "./Logo.astro";
+interface Props {
+  active: "Overview" | "Sites" | "Agents" | "Settings";
+}
+const { active } = Astro.props;
+const tabs = [
+  { label: "Overview", href: links.overview },
+  { label: "Sites", href: links.sites },
+  { label: "Agents", href: links.agents },
+] as const;
+---
+
+<header>
+  <div class="bar">
+    <a class="logo" href={links.overview} aria-label="Narthex, overview">
+      <Logo />
+    </a>
+    <nav aria-label="Main">
+      {tabs.map((tab) => (
+        <a class="tab" href={tab.href} aria-current={tab.label === active ? "page" : undefined}>
+          {tab.label}
+        </a>
+      ))}
+    </nav>
+    <div class="end">
+      <a class="quiet-link" href={links.settings} aria-current={active === "Settings" ? "page" : undefined}>
+        Settings
+      </a>
+      <form method="post" action="/sign-out">
+        <button class="quiet-link" type="submit">
+          Sign out
+        </button>
+      </form>
+    </div>
+  </div>
+</header>
+
+<style>
+  header {
+    border-bottom: 1px solid var(--border);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    max-width: calc(var(--content) + 2 * var(--gutter));
+    height: 72px;
+    margin: 0 auto;
+    padding: 0 var(--gutter);
+  }
+  .logo {
+    margin-right: 48px;
+  }
+  nav,
+  .end {
+    display: flex;
+    gap: 32px;
+  }
+  .end {
+    margin-left: auto;
+  }
+  .tab {
+    display: flex;
+    align-items: center;
+    height: 72px;
+    margin-bottom: -1px;
+    border-block: 2px solid transparent;
+  }
+  .tab,
+  .quiet-link {
+    color: var(--muted-foreground);
+    transition: color var(--hover);
+  }
+  .quiet-link {
+    display: block;
+    margin: -10px -8px;
+    padding: 10px 8px;
+  }
+  [aria-current] {
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  .tab[aria-current] {
+    border-bottom-color: var(--foreground);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tab:hover,
+    .quiet-link:hover {
+      color: var(--foreground);
+    }
+  }
+  .tab:active,
+  .quiet-link:active {
+    color: var(--foreground);
+  }
+  @media (width < 768px) {
+    .bar {
+      flex-wrap: wrap;
+      height: 104px;
+    }
+    .logo,
+    .end {
+      align-items: center;
+      height: 56px;
+    }
+    .logo {
+      display: flex;
+      margin-right: 0;
+    }
+    .logo :global(svg) {
+      width: auto;
+      height: 18px;
+    }
+    .end {
+      gap: 16px;
+      font-size: 14px;
+      line-height: 20px;
+    }
+    nav {
+      order: 1;
+      width: 100%;
+      gap: 24px;
+    }
+    .tab {
+      height: 48px;
+    }
+  }
+</style>

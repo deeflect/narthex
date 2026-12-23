@@ -1,0 +1,84 @@
+---
+import type { Page } from "../../lib/api";
+import { kilobytes } from "../../lib/format";
+import Panel from "../shell/Panel.astro";
+import CopyButton from "../ui/CopyButton.astro";
+/** One page twice: its HTML as an outline, its Markdown as the square inside, by area. */
+interface Props {
+  page: Page;
+}
+const { page } = Astro.props;
+const side = `${Math.min(100, Math.sqrt(page.md / Math.max(1, page.html)) * 100).toFixed(1)}%`;
+---
+
+<div class="reader">
+  <figure aria-label={`HTML ${kilobytes(page.html)}, Markdown ${kilobytes(page.md)}`}>
+    <div class="line">
+      <span class="small">HTML</span>
+      <span class="mono">{kilobytes(page.html)}</span>
+    </div>
+    <div class="html">
+      <div style={`width:${side};height:${side}`}></div>
+    </div>
+    <div class="line md">
+      <span>Markdown</span>
+      <span class="mono">{kilobytes(page.md)}</span>
+    </div>
+  </figure>
+  <Panel title="What an agent reads" gap={12}>
+    <CopyButton slot="end" text={page.markdown} worded />
+    <pre class="mono" tabindex="0" aria-label="Markdown">{page.markdown}</pre>
+  </Panel>
+</div>
+
+<style>
+  .reader {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr);
+    gap: 80px;
+    padding-top: 24px;
+  }
+  figure {
+    margin: 0;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 0 8px;
+  }
+  .md {
+    padding: 12px 0 0;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .md,
+  pre {
+    color: var(--accent);
+  }
+  .html {
+    display: flex;
+    align-items: flex-end;
+    aspect-ratio: 1;
+    border: 1px dashed var(--border-strong);
+  }
+  .html div {
+    background: var(--accent);
+  }
+  pre {
+    max-height: 440px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    line-height: 22px;
+    white-space: pre-wrap;
+  }
+  @media (width < 1024px) {
+    .reader {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 32px;
+    }
+    figure {
+      width: 220px;
+    }
+  }
+</style>

@@ -1,0 +1,13 @@
+---
+import Button from "../../components/ui/Button.astro";
+import Message from "../../components/ui/Message.astro";
+
+interface Props {
+  again: string;
+}
+const { again } = Astro.props;
+---
+
+<Message text="Couldn’t load this chart">
+  <Button tone="outline" size="small" href={again}>Try again</Button>
+</Message>

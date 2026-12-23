@@ -1,0 +1,86 @@
+---
+/** Hairline rows. A link in the first cell covers its whole row. */
+interface Props {
+  label: string;
+}
+const { label } = Astro.props;
+---
+
+<table class="table" aria-label={label}>
+  <slot />
+</table>
+
+<style is:global>
+  .table {
+    width: 100%;
+    border-spacing: 0;
+  }
+  .table :is(th, td) {
+    padding: 0;
+    border-bottom: 1px solid var(--border);
+    font-weight: 400;
+    text-align: left;
+  }
+  .table thead {
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--muted-foreground);
+  }
+  .table .right {
+    text-align: right;
+  }
+  .table .zero {
+    color: var(--muted-foreground);
+  }
+  .table tbody tr {
+    position: relative;
+  }
+  .table .cover::after {
+    content: "";
+    position: absolute;
+    inset: 0 -12px;
+  }
+  .table .cover:focus-visible {
+    outline: none;
+  }
+  .table .cover:focus-visible::after,
+  .table [data-state="focus"] .cover::after {
+    outline: 2px solid var(--foreground);
+    outline-offset: -2px;
+  }
+  .table tr[data-state="focus"] {
+    outline: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .table tr:has(.cover):hover .cover::after {
+      background: rgb(from var(--foreground) r g b / 0.04);
+    }
+  }
+  .table tr[data-state="hover"] .cover::after {
+    background: rgb(from var(--foreground) r g b / 0.04);
+  }
+  .table tr:has(.cover):active .cover::after,
+  .table tr[data-state="pressed"] .cover::after {
+    background: rgb(from var(--foreground) r g b / 0.09);
+  }
+  @media (width < 768px) {
+    .table,
+    .table tbody {
+      display: block;
+    }
+    .table thead {
+      display: none;
+    }
+    .table tbody tr {
+      display: grid;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+    }
+    .table td {
+      border: 0;
+    }
+    .table .cover::after {
+      inset: 0 -8px;
+    }
+  }
+</style>

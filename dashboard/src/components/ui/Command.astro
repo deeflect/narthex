@@ -1,0 +1,29 @@
+---
+import CopyButton from "./CopyButton.astro";
+interface Props {
+  text: string;
+}
+const { text } = Astro.props;
+---
+
+<div class="command">
+  <code class="mono">{text}</code>
+  <CopyButton text={text} />
+</div>
+
+<style>
+  .command {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    padding: 2px 4px 2px 16px;
+    background: var(--muted);
+  }
+  code {
+    padding: 8px 0;
+    overflow-wrap: anywhere;
+  }
+</style>

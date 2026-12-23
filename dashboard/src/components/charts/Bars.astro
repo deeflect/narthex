@@ -1,0 +1,138 @@
+---
+import { count } from "../../lib/format";
+import AgentMark from "../ui/AgentMark.astro";
+import SiteName from "../ui/SiteName.astro";
+/** A ranked list with a line for each amount. Used for top pages and for who came. */
+interface Row {
+  n: number;
+  agent?: string;
+  host?: string;
+  path?: string;
+  href?: string;
+}
+interface Props {
+  rows: Row[];
+  /** What is left over, named. */
+  rest?: { label: string; n: number };
+  /** Width of the names. */
+  names: number;
+  plain?: boolean;
+  /** Only names and amounts. */
+  bare?: boolean;
+}
+const { rows, rest, names, plain, bare } = Astro.props;
+const most = Math.max(1, ...rows.map((r) => r.n));
+---
+
+<ul class:list={["list", { ruled: !plain, bare }]} style={`--names:${names}px`}>
+  {rows.map((r) => {
+    const Tag = r.href ? "a" : "div";
+    return (
+      <li>
+        <Tag class="row" {...(r.href ? { href: r.href } : {})}>
+          <span class="name">
+            {r.agent && (
+              <>
+                <AgentMark name={r.agent} size={16} />
+                <span>{r.agent}</span>
+              </>
+            )}
+            {r.host && <SiteName host={r.host} path={r.path} />}
+            {!r.agent && !r.host && <span class="mono path">{r.path}</span>}
+          </span>
+          <span class="track" aria-hidden="true">
+            <span style={`width:${((r.n / most) * 100).toFixed(1)}%`} />
+          </span>
+          <span class="mono">{count(r.n)}</span>
+        </Tag>
+      </li>
+    );
+  })}
+  {rest && rest.n > 0 && (
+    <li>
+      <div class="row rest">
+        <span class="name">{rest.label}</span>
+        <span class="mono">{count(rest.n)}</span>
+      </div>
+    </li>
+  )}
+</ul>
+
+<style>
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    height: 40px;
+  }
+  .ruled {
+    border-bottom: 1px solid var(--border);
+  }
+  .ruled li {
+    border-top: 1px solid var(--border);
+  }
+  .ruled .row {
+    height: 44px;
+  }
+  a.row {
+    margin: 0 -8px;
+    padding: 0 8px;
+  }
+  .name {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: var(--names);
+    min-width: 0;
+    flex-shrink: 0;
+  }
+  .path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .track {
+    flex: 1;
+  }
+  .track span {
+    display: block;
+    min-width: 1px;
+    height: 2px;
+    background: var(--foreground);
+  }
+  .bare .track {
+    display: none;
+  }
+  .bare .name {
+    flex: 1;
+  }
+  .row > .mono {
+    min-width: 56px;
+    margin-left: auto;
+    text-align: right;
+  }
+  .rest,
+  .rest .mono {
+    color: var(--muted-foreground);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    a.row:hover {
+      background: var(--muted);
+    }
+  }
+  a.row:active {
+    background: var(--secondary);
+  }
+  @media (width < 768px) {
+    .row {
+      gap: 16px;
+    }
+    /* Long names win over their line. */
+    .list:has(:global(.site)) .track {
+      display: none;
+    }
+    .list:has(:global(.site)) .name {
+      flex: 1;
+    }
+  }
+</style>

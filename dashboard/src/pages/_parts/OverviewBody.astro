@@ -1,0 +1,55 @@
+---
+import Empty from "../../components/screens/Empty.astro";
+import Overview from "../../components/screens/Overview.astro";
+import PageTitle from "../../components/shell/PageTitle.astro";
+import Button from "../../components/ui/Button.astro";
+import Period from "../../components/ui/Period.astro";
+import type { ErrorCode, Period as PeriodId, Stats } from "../../lib/api";
+import { periodTitle } from "../../lib/format";
+import { links } from "../../lib/links";
+import { Failure } from "../../../worker/analytics";
+import { menu, stats } from "../../../worker/data";
+import ChartError from "./ChartError.astro";
+import Unavailable from "./Unavailable.astro";
+
+interface Props {
+  period: PeriodId;
+  tz: string;
+  askedAgent?: string | null;
+  again: string;
+  /** Pre-loaded for in-app navigation so the old numbers stay on screen. */
+  loaded?: { ok: true; data: Stats } | { ok: false; code: ErrorCode };
+}
+const { period, tz, askedAgent, again, loaded } = Astro.props;
+let result = loaded;
+if (!result) {
+  try {
+    result = { ok: true, data: await stats(period, tz) };
+  } catch (error) {
+    result = { ok: false, code: error instanceof Failure ? error.code : "stats_down" };
+  }
+}
+const data = result.ok ? result.data : null;
+const code = result.ok ? null : result.code;
+const agent = data && askedAgent && data.flow.some((f) => f.agent === askedAgent) ? askedAgent : undefined;
+const unavailable = code === "token_missing" || code === "token_refused";
+---
+
+<div class="ready">
+  {unavailable ? (
+    <Unavailable again={again} />
+  ) : !data ? (
+    <>
+      <PageTitle text={periodTitle[period]}>
+        <Period current={period} path={links.overview} />
+      </PageTitle>
+      <ChartError again={again} />
+    </>
+  ) : data.sites === 0 ? (
+    <Empty title="No sites yet" shut>
+      <Button icon="plus" href={links.add}>Add site</Button>
+    </Empty>
+  ) : (
+    <Overview stats={data} hosts={menu(data)} agent={agent} />
+  )}
+</div>

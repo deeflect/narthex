@@ -1,0 +1,49 @@
+---
+import { links } from "../../lib/links";
+/** A site is always its own icon and its address. */
+interface Props {
+  host: string;
+  size?: number;
+  strong?: boolean;
+  path?: string;
+}
+const { host, size = 20, strong, path } = Astro.props;
+---
+
+<span class="site">
+  <span class="icon" style={`--size:${size}px`}>
+    <img src={links.icon(host)} alt="" width={size} height={size} loading="lazy" decoding="async" />
+  </span>
+  <span class:list={["name", { strong }]}>
+    {host}
+    {path && <span class="mono quiet path">{path}</span>}
+  </span>
+</span>
+
+<style>
+  .site {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .icon {
+    width: var(--size);
+    height: var(--size);
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+  /* A site without an icon leaves a gap, never a broken picture. */
+  img {
+    object-fit: contain;
+    text-indent: 200%;
+  }
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .path {
+    padding-left: 6px;
+  }
+</style>

@@ -1,0 +1,133 @@
+---
+import type { Settings } from "../../lib/api";
+import { when } from "../../lib/format";
+import { links } from "../../lib/links";
+import PageTitle from "../shell/PageTitle.astro";
+import Button from "../ui/Button.astro";
+import Command from "../ui/Command.astro";
+import Dialog from "../ui/Dialog.astro";
+import PasskeyForm from "../ui/PasskeyForm.astro";
+import Row from "../ui/Row.astro";
+import Toast from "../ui/Toast.astro";
+
+interface Props {
+  settings: Settings;
+  now: string;
+  tz: string;
+  /** What just happened, said once. */
+  done?: string;
+}
+const { settings, now, tz, done } = Astro.props;
+const { passkeys, token, devices } = settings;
+const others = devices.filter((d) => !d.current).length;
+const tokens = { working: "Working", missing: "Missing", refused: "Refused by Cloudflare" };
+---
+
+<PageTitle text="Settings" />
+<section class="group">
+  <h2 class="heading">Passkeys</h2>
+  <div>
+    <ul>
+      {passkeys.map((p) => (
+        <Row icon={p.device} title={p.name} note={p.usedAt ? `Used ${when(p.usedAt, now, tz)}` : "Not used yet"}>
+          <Button
+            tone="outline"
+            size="small"
+            aria-label={`Remove ${p.name}`}
+            commandfor={`remove-${p.id}`}
+            command="show-modal"
+            disabled={passkeys.length === 1}
+          >
+            Remove
+          </Button>
+        </Row>
+      ))}
+    </ul>
+    <Button icon="plus" commandfor="add-passkey" command="show-modal">Add passkey</Button>
+  </div>
+</section>
+<section class="group">
+  <h2 class="heading">Cloudflare token</h2>
+  <div>
+    <ul>
+      <Row icon="cloud" title="Account Analytics, read only" note={tokens[token]} />
+    </ul>
+    {token !== "working" && <Command text="npm run token" />}
+  </div>
+</section>
+<section class="group">
+  <h2 class="heading">Signed-in devices</h2>
+  <div>
+    <ul>
+      {devices.map((d) => (
+        <Row icon={d.device} title={d.name} note={d.current ? "This device" : `Active ${when(d.seenAt, now, tz)}`} />
+      ))}
+    </ul>
+    {others > 0 && (
+      <Button tone="outline" commandfor="sign-out-others" command="show-modal">
+        Sign out everywhere else
+      </Button>
+    )}
+  </div>
+</section>
+
+<Dialog id="add-passkey" title="Add a passkey">
+  <PasskeyForm dialog="add-passkey" />
+</Dialog>
+{passkeys.map((p) => (
+  <Dialog id={`remove-${p.id}`} title={`Remove ${p.name}?`} text="It won’t be able to sign in">
+    <form class="actions" method="post" action={links.settings}>
+      <input type="hidden" name="id" value={p.id} />
+      <Button type="submit" name="do" value="remove-passkey">
+        Remove
+      </Button>
+      <Button tone="outline" commandfor={`remove-${p.id}`} command="close" autofocus>
+        Keep
+      </Button>
+    </form>
+  </Dialog>
+))}
+<Dialog
+  id="sign-out-others"
+  title="Sign out everywhere else?"
+  text={others === 1 ? "1 other device will need its passkey" : `${others} other devices will need their passkeys`}
+>
+  <form class="actions" method="post" action={links.settings}>
+    <Button type="submit" name="do" value="sign-out-others">Sign out</Button>
+    <Button tone="outline" commandfor="sign-out-others" command="close" autofocus>Cancel</Button>
+  </form>
+</Dialog>
+{done && <Toast text={done} />}
+
+<style>
+  .group {
+    display: grid;
+    grid-template-columns: 380px minmax(0, 1fr);
+    padding: 32px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .group:first-of-type {
+    border-top: 1px solid var(--foreground);
+  }
+  .group:last-of-type {
+    margin-bottom: 80px;
+  }
+  .heading {
+    padding-top: 2px;
+  }
+  ul {
+    border-top: 1px solid var(--border);
+  }
+  ul + :global(*) {
+    margin-top: 20px;
+  }
+  @media (width < 1024px) {
+    .group {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+    .group:last-of-type {
+      margin-bottom: 40px;
+    }
+  }
+</style>

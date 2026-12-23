@@ -1,0 +1,63 @@
+---
+import type { Period as PeriodId, SiteRow } from "../../lib/api";
+import { links } from "../../lib/links";
+import SiteTable from "../charts/SiteTable.astro";
+import PageTitle from "../shell/PageTitle.astro";
+import Section from "../shell/Section.astro";
+import Button from "../ui/Button.astro";
+import Field from "../ui/Field.astro";
+import Period from "../ui/Period.astro";
+
+interface Props {
+  sites: SiteRow[];
+  period: PeriodId;
+}
+const { sites, period } = Astro.props;
+const first = 14;
+---
+
+<narthex-sites>
+  <PageTitle text={`${sites.length} ${sites.length === 1 ? "site" : "sites"}`}>
+    <Period current={period} path={links.sites} />
+    <Field class="find" label="Find a site" type="search" placeholder="Find a site" icon="search" pill />
+    <Button icon="plus" href={links.add}>Add site</Button>
+  </PageTitle>
+  <Section label="Sites" tight>
+    <SiteTable rows={sites} first={first} query={period === "7d" ? "" : `?period=${period}`} />
+    <p class="none quiet" data-none hidden>
+      No sites match
+    </p>
+    <div class="more" hidden={sites.length <= first}>
+      <Button tone="outline" data-more>{`Show ${sites.length - first} more`}</Button>
+    </div>
+  </Section>
+</narthex-sites>
+
+<script>
+  import "../../scripts/sites";
+</script>
+
+<style>
+  narthex-sites {
+    display: block;
+  }
+  narthex-sites :global(.find) {
+    width: 220px;
+  }
+  .more {
+    display: flex;
+    justify-content: center;
+    padding-top: 24px;
+  }
+  .none {
+    padding: 24px 0;
+  }
+  @media (width < 768px) {
+    narthex-sites :global(.find) {
+      flex: 1;
+    }
+    narthex-sites :global(.controls > .period) {
+      margin-right: 100%;
+    }
+  }
+</style>

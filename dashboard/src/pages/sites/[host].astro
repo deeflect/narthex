@@ -1,0 +1,74 @@
+---
+import Empty from "../../components/screens/Empty.astro";
+import Site from "../../components/screens/Site.astro";
+import PageTitle from "../../components/shell/PageTitle.astro";
+import Button from "../../components/ui/Button.astro";
+import Period from "../../components/ui/Period.astro";
+import App from "../../layouts/App.astro";
+import type { ErrorCode, Page, Stats } from "../../lib/api";
+import { links } from "../../lib/links";
+import { Failure } from "../../../worker/analytics";
+import { known, periodOf, stats, zone } from "../../../worker/data";
+import { readPage } from "../../../worker/pages";
+import ChartError from "../_parts/ChartError.astro";
+import Unavailable from "../_parts/Unavailable.astro";
+
+const host = known(Astro.params.host);
+const period = periodOf(Astro.url);
+const tz = zone(Astro.request);
+const rawPath = Astro.url.searchParams.get("path")?.trim();
+const path = rawPath ? (rawPath.startsWith("/") ? rawPath : `/${rawPath}`) : "/";
+
+const readError = (site: string, err: unknown): { error: string } => {
+  const code = err instanceof Failure ? err.code : "failed";
+  if (code === "no_answer") return { error: `${site} didn’t answer` };
+  if (code === "not_html") return { error: "That page isn’t HTML" };
+  if (code === "already_markdown") return { error: "This page already sends Markdown" };
+  if (code === "bad_request") return { error: "That path isn’t valid" };
+  return { error: "Couldn’t read that page" };
+};
+
+let data: Stats | null = null;
+let code: ErrorCode | null = null;
+let page: Page | { error: string } | undefined;
+
+if (!host) {
+  Astro.response.status = 404;
+} else {
+  const [statsRes, pageRes] = await Promise.all([
+    stats(period, tz, host).then(
+      (ok) => ({ ok: true as const, data: ok }),
+      (error) => ({ ok: false as const, code: error instanceof Failure ? error.code : ("stats_down" as ErrorCode) }),
+    ),
+    readPage(host, path).catch((error) => readError(host, error)),
+  ]);
+  if (statsRes.ok) data = statsRes.data;
+  else code = statsRes.code;
+  page = pageRes;
+}
+const again = host ? links.site(host) + (period === "7d" ? "" : `?period=${period}`) : links.sites;
+const unavailable = code === "token_missing" || code === "token_refused";
+---
+
+{!host ? (
+  <App title="Page not found" active="Sites">
+    <Empty title="Page not found">
+      <Button href={links.overview}>Go to overview</Button>
+    </Empty>
+  </App>
+) : (
+  <App title={host} active="Sites">
+    {unavailable ? (
+      <Unavailable again={again} />
+    ) : data ? (
+      <Site host={host} stats={data} page={page} path={path} />
+    ) : (
+      <>
+        <PageTitle text={host} icon={links.icon(host)} back={{ label: "Sites", href: links.sites }}>
+          <Period current={period} path={links.site(host)} />
+        </PageTitle>
+        <ChartError again={again} />
+      </>
+    )}
+  </App>
+)}

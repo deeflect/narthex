@@ -1,0 +1,33 @@
+---
+import AddSite from "../../components/screens/AddSite.astro";
+import App from "../../layouts/App.astro";
+import type { Check } from "../../lib/api";
+import { check, connected, hostname } from "../../../worker/pages";
+
+const asked = Astro.url.searchParams;
+const rawDomain = asked.get("domain")?.trim() ?? "";
+const host = asked.get("host") === "worker" ? "worker" : "pages";
+const wantConnect = asked.has("connect");
+
+let domain: string | undefined;
+let checked: Check | null = null;
+let connection: "connected" | "waiting" | undefined;
+let error: string | undefined;
+
+if (rawDomain) {
+  const valid = hostname(rawDomain);
+  if (!valid) {
+    domain = rawDomain;
+    error = "Not a domain";
+  } else {
+    domain = valid;
+    const [result, isConnected] = await Promise.all([check(valid), wantConnect ? connected(valid).catch(() => false) : Promise.resolve(undefined)]);
+    checked = result;
+    if (isConnected !== undefined) connection = isConnected ? "connected" : "waiting";
+  }
+}
+---
+
+<App title="Add a site" active="Sites">
+  <AddSite domain={domain} check={checked} host={host} connection={connection} error={error} />
+</App>

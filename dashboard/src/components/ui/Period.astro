@@ -1,0 +1,95 @@
+---
+import type { Period } from "../../lib/api";
+import { periods } from "../../lib/links";
+
+/** Three links, so back, forward and new tabs work without a script. */
+interface Props {
+  current: Period;
+  /** The page it belongs to. */
+  path: string;
+  short?: boolean;
+  state?: "hover" | "focus" | "disabled";
+}
+const { current, path, short, state } = Astro.props;
+const at = periods.findIndex((p) => p.id === current);
+---
+
+<nav class:list={["period", { off: state === "disabled" }]} aria-label="Period" style={`--at:${at}`}>
+  {periods.map((p, i) => (
+    <a
+      href={p.id === "7d" ? path : `${path}?period=${p.id}`}
+      aria-current={p.id === current && state !== "disabled" ? "page" : undefined}
+      aria-label={p.label}
+      aria-disabled={state === "disabled" ? "true" : undefined}
+      data-state={(state === "hover" && i === 0) || (state === "focus" && i === at) ? state : undefined}
+    >
+      {short ? p.id : p.label}
+    </a>
+  ))}
+</nav>
+
+<style>
+  .period {
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: repeat(3, 1fr);
+    padding: 3px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+  }
+  /* One thumb slides under the labels. */
+  .period::before {
+    content: "";
+    position: absolute;
+    inset: 3px auto 3px 3px;
+    width: calc((100% - 6px) / 3);
+    border-radius: var(--radius-pill);
+    background: var(--primary);
+    transform: translateX(calc(var(--at) * 100%));
+    view-transition-name: period;
+  }
+  .off::before {
+    content: none;
+  }
+  a {
+    position: relative;
+    display: grid;
+    place-items: center;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+    font-size: 14px;
+    line-height: 20px;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+    transition: color var(--hover);
+  }
+  a::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
+  }
+  a[aria-current] {
+    color: var(--primary-foreground);
+    font-weight: 500;
+  }
+  .off a {
+    pointer-events: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    a:hover:not([aria-current]) {
+      color: var(--foreground);
+    }
+  }
+  a[data-state="hover"]:not([aria-current]) {
+    color: var(--foreground);
+  }
+  a:active:not([aria-current]) {
+    color: var(--foreground);
+  }
+</style>
+<style is:global>
+  ::view-transition-group(period) {
+    animation: var(--slide);
+  }
+</style>

@@ -1,0 +1,29 @@
+---
+interface Props {
+  width: string;
+  height: number;
+}
+const { width, height } = Astro.props;
+---
+
+<span class="skeleton" style={`width:${width};height:${height}px`}></span>
+
+<style>
+  .skeleton {
+    display: block;
+    max-width: 100%;
+    background: var(--secondary);
+    opacity: 0.7;
+    animation: wait 1.6s ease-in-out infinite alternate;
+  }
+  @keyframes wait {
+    to {
+      opacity: 0.35;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .skeleton {
+      animation: none;
+    }
+  }
+</style>

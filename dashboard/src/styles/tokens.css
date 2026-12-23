@@ -1,0 +1,63 @@
+@font-face {
+  font-family: "Familjen Grotesk";
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/familjen-grotesk-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Familjen Grotesk";
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/familjen-grotesk-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Martian Mono";
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/martian-mono-latin-400-normal.woff2") format("woff2");
+}
+
+/* Every raw colour, font, radius and timing lives here. Light and dark sit side by side. */
+:root {
+  color-scheme: light dark;
+
+  --background: light-dark(#f7f5f6, #1b1317);
+  --foreground: light-dark(#1b1317, #f7f5f6);
+  --muted: light-dark(#efecef, #221a1e);
+  --muted-foreground: light-dark(#6e666b, #a39ca1);
+  --secondary: light-dark(#e5e1e4, #3a3035);
+  --primary: light-dark(#1b1317, #f7f5f6);
+  --primary-hover: light-dark(#3a3035, #e5e1e4);
+  --primary-foreground: light-dark(#f7f5f6, #1b1317);
+  --border: light-dark(rgb(27 19 23 / 0.12), rgb(247 245 246 / 0.16));
+  --border-strong: light-dark(rgb(27 19 23 / 0.32), rgb(247 245 246 / 0.36));
+  /* Only what an agent receives. Never buttons, selection or errors. */
+  --accent: light-dark(#c4006a, #f06aa4);
+  /* Building search, between ink (answering) and outline (training). */
+  --chart-2: #a39ca1;
+
+  --font-sans: "Familjen Grotesk", system-ui, sans-serif;
+  --font-mono: "Martian Mono", ui-monospace, monospace;
+  --radius: 0px;
+  --radius-pill: 999px;
+  --gutter: 64px;
+  --content: 1312px;
+
+  --hover: 120ms ease-out;
+  --slide: 220ms cubic-bezier(0.4, 0, 0.2, 1);
+  /* brand/motion.md: the door opens once. */
+  --arrive: 900ms cubic-bezier(0.4, 0, 0.6, 1);
+  --swing: 700ms cubic-bezier(0.32, 0.72, 0, 1);
+  --receive: 320ms cubic-bezier(0.2, 0, 0, 1);
+}
+[data-theme="light"] {
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+@media (width < 768px) {
+  :root {
+    --gutter: 16px;
+  }
+}

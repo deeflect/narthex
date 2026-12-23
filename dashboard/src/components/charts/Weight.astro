@@ -1,0 +1,122 @@
+---
+import type { Stats } from "../../lib/api";
+import { clock, count, every, megabytes, span, type Tip } from "../../lib/format";
+import Panel from "../shell/Panel.astro";
+import Key from "../ui/Key.astro";
+import Tips from "./Tips.astro";
+/** HTML as the dashed outline, Markdown as the solid part of it, to scale. */
+interface Props {
+  stats: Stats;
+}
+const { stats } = Astro.props;
+const { weight, weightHours: hours, tz } = stats;
+const most = Math.max(1, ...weight.map((w) => w.html));
+const now = clock(stats.end, tz);
+const label = (t: string) => {
+  const at = clock(t, tz);
+  if (hours < 24) return `${String(at.hour).padStart(2, "0")}:00`;
+  if (hours === 24 && at.day === now.day) return "Today";
+  return hours === 24 ? `${at.weekday} ${at.day}` : `${at.day} ${at.month}`;
+};
+const tip = (w: Stats["weight"][number]) =>
+  JSON.stringify({
+    title: hours === 24 ? label(w.t) : span(w.t, hours, tz),
+    rows: [
+      { label: "HTML", value: megabytes(w.html), key: "dashed" },
+      { label: "Markdown", value: megabytes(w.md), key: "accent" },
+    ],
+  } satisfies Tip);
+---
+
+<Panel title={`Page weight ${every(hours)}`}>
+  <Key
+    slot="end"
+    items={[
+      { label: "HTML, MB", key: "dashed" },
+      { label: "Markdown", key: "accent" },
+    ]}
+  />
+  <Tips label="Page weight">
+    <div class="bars">
+      {weight.map((w) => (
+        <div class="bar" role="img" aria-label={`${label(w.t)}: HTML ${megabytes(w.html)}, Markdown ${megabytes(w.md)}`} data-tip={tip(w)}>
+          <div class="room">
+            <div class="html" style={`height:${((w.html / most) * 100).toFixed(2)}%`}>
+              <span class="mono-small">{count(Math.round(w.html / 1e6))}</span>
+              <div class="md" style={`height:${w.html ? ((w.md / w.html) * 100).toFixed(2) : 0}%`} />
+            </div>
+          </div>
+          <span class="small wide">{label(w.t)}</span>
+          <span class="small narrow">{label(w.t).replace(/^\D+ (?=\d+$)/, "")}</span>
+        </div>
+      ))}
+    </div>
+  </Tips>
+</Panel>
+
+<style>
+  .bars {
+    display: flex;
+  }
+  .bar {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    text-align: center;
+  }
+  .bar[data-on] {
+    background: var(--muted);
+  }
+  .room {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    height: 264px;
+    padding-top: 28px;
+    border-bottom: 1px solid var(--foreground);
+  }
+  .html {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    width: 48px;
+    border: 1px dashed var(--border-strong);
+    border-bottom: 0;
+  }
+  .html .mono-small {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .md {
+    width: 100%;
+    min-height: 2px;
+    background: var(--accent);
+  }
+  .bar > .small {
+    padding-top: 8px;
+    white-space: nowrap;
+  }
+  .bar > .narrow {
+    display: none;
+  }
+  @media (width < 768px) {
+    .bar > .wide {
+      display: none;
+    }
+    .bar > .narrow {
+      display: inline;
+    }
+    .room {
+      height: 208px;
+    }
+    .html {
+      width: 70%;
+    }
+    .html .mono-small {
+      display: none;
+    }
+  }
+</style>

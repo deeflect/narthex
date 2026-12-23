@@ -1,0 +1,108 @@
+---
+import { count, type Tip } from "../../lib/format";
+import Panel from "../shell/Panel.astro";
+import Tips from "./Tips.astro";
+/** Seven days by 24 hours. Few and many use the same five steps everywhere. */
+interface Props {
+  heat: number[][];
+}
+const { heat } = Astro.props;
+const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const most = Math.max(1, ...heat.flat());
+// A gentle curve, so one busy hour does not flatten the rest.
+const level = (n: number) => Math.min(4, Math.floor((n / most) ** 0.6 * 5));
+const hour = (h: number) => `${String(h).padStart(2, "0")}:00`;
+const tip = (d: number, h: number) =>
+  JSON.stringify({
+    title: `${days[d]}, ${hour(h)} to ${hour((h + 1) % 24)}`,
+    rows: [{ label: "Visits", value: count(heat[d][h]) }],
+  } satisfies Tip);
+---
+
+<Panel title="Busiest hours">
+  <span slot="end" class="small key">
+    Few
+    {[0, 1, 2, 3, 4].map((l) => (
+      <i data-level={l} />
+    ))}
+    {count(most)} an hour
+  </span>
+  <Tips label="Busiest hours" row={24}>
+    {heat.map((hours, d) => (
+      <div class="day">
+        <span class="small">{days[d]}</span>
+        {hours.map((n, h) => (
+          <i role="img" aria-label={`${days[d]} ${hour(h)}: ${count(n)}`} data-level={level(n)} data-tip={tip(d, h)} />
+        ))}
+      </div>
+    ))}
+    <div class="hours mono-small">
+      {[0, 6, 12, 18].map((h) => (
+        <span>{hour(h)}</span>
+      ))}
+    </div>
+  </Tips>
+</Panel>
+
+<style>
+  .key {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .key i {
+    width: 12px;
+    height: 12px;
+  }
+  .key i:first-of-type {
+    margin-left: 6px;
+  }
+  .key i:last-of-type {
+    margin-right: 6px;
+  }
+  .day {
+    display: grid;
+    grid-template-columns: 44px repeat(24, minmax(0, 1fr));
+    align-items: center;
+    gap: 2px;
+    margin-bottom: 2px;
+  }
+  .day i {
+    height: 32px;
+  }
+  .day i[data-on] {
+    outline: 2px solid var(--foreground);
+    outline-offset: 1px;
+  }
+  [data-level] {
+    background: var(--foreground);
+  }
+  [data-level="0"] {
+    background: rgb(from var(--foreground) r g b / 0.05);
+  }
+  [data-level="1"] {
+    background: rgb(from var(--foreground) r g b / 0.18);
+  }
+  [data-level="2"] {
+    background: rgb(from var(--foreground) r g b / 0.36);
+  }
+  [data-level="3"] {
+    background: rgb(from var(--foreground) r g b / 0.6);
+  }
+  .hours {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 6px 0 0 46px;
+  }
+  @media (width < 768px) {
+    .day {
+      grid-template-columns: 32px repeat(24, minmax(0, 1fr));
+    }
+    .day i {
+      height: 18px;
+    }
+    .hours {
+      padding-left: 34px;
+    }
+  }
+</style>

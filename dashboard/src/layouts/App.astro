@@ -1,0 +1,26 @@
+---
+import Header from "../components/shell/Header.astro";
+import Layout from "./Layout.astro";
+/** Every signed-in page. */
+interface Props {
+  title: string;
+  active: "Overview" | "Sites" | "Agents" | "Settings";
+  theme?: "light" | "dark";
+}
+const { title, active, theme } = Astro.props;
+---
+
+<Layout title={title} theme={theme}>
+  <Header active={active} />
+  <main>
+    <slot />
+  </main>
+</Layout>
+
+<style>
+  main {
+    max-width: calc(var(--content) + 2 * var(--gutter));
+    margin: 0 auto;
+    padding: 0 var(--gutter);
+  }
+</style>

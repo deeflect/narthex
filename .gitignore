@@ -3,6 +3,6 @@ node_modules/
 .wrangler/
 .cloudflare/
 crates/html2md-wasm/target/
-wrangler.jsonc
-cloudflare.config.ts
+/wrangler.jsonc
+/cloudflare.config.ts
 .DS_Store

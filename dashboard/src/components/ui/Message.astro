@@ -1,0 +1,30 @@
+---
+import Icon from "./Icon.astro";
+/** Something went wrong in one part of the page. The slot holds the way out. */
+interface Props {
+  text: string;
+}
+const { text } = Astro.props;
+---
+
+<div class="message" role="alert">
+  <Icon name="alert" size={18} />
+  <span>{text}</span>
+  <slot />
+</div>
+
+<style>
+  .message {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 72px;
+    border-block: 1px solid var(--border);
+  }
+  :global(.message) + .message {
+    border-top: 0;
+  }
+  span {
+    flex: 1;
+  }
+</style>

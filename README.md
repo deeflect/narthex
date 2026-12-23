@@ -167,6 +167,19 @@ A Worker reads pages from the same zone straight from the origin, past Access an
 
 Each entry is a prefix, so `/internal` also covers `/internal.md` and `/internal/reports`. `/api`, `/admin`, `/auth`, `/account` and `/app` are always left alone. Your origin should still [check the Access token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
 
+### Self-hosted dashboard
+
+Narthex includes a private, passkey-protected Astro dashboard in [`dashboard/`](dashboard/) that runs in your own Cloudflare account—no central service, no third-party analytics. It reads the `agent_edge_events` Analytics Engine dataset and shows AI crawler visits, Markdown byte reduction, top sitemap-listed pages, missing URLs, and what an agent reads on any registered page.
+
+1. Set `account` (your 32-character Cloudflare account ID) and `address` (your dashboard domain) at the top of [`dashboard/cloudflare.config.ts`](dashboard/cloudflare.config.ts).
+2. Deploy and create your one-time passkey setup code:
+
+```sh
+cd dashboard
+npm ci
+npm run setup
+```
+
 ### Verify & inspect
 
 ```sh

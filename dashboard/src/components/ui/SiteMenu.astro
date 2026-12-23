@@ -1,0 +1,151 @@
+---
+import { links } from "../../lib/links";
+import Button from "./Button.astro";
+import Icon from "./Icon.astro";
+import SiteName from "./SiteName.astro";
+/** Native popover: Esc and a click outside close it. Typing filters, arrows move. */
+interface Props {
+  hosts: string[];
+  query?: string;
+  /** Draws the open menu in place on the system boards. */
+  shown?: boolean;
+}
+const { hosts, query = "", shown } = Astro.props;
+---
+
+<narthex-menu>
+  {!shown && <Button tone="outline" trailing="chevron-down" popovertarget="site-menu" class="site-menu-button">{`All ${hosts.length} sites`}</Button>}
+  <div class:list={["menu", { shown }]} id={shown ? undefined : "site-menu"} popover={shown ? undefined : "auto"}>
+    <label class="find">
+      <Icon name="search" />
+      <input type="text" enterkeyhint="go" placeholder="Find a site" aria-label="Find a site" autofocus={!shown} />
+    </label>
+    <ul>
+      <li>
+        <a class="option strong" href={links.overview + query} aria-current="page">
+          {`All ${hosts.length} sites`}
+          <Icon name="check" />
+        </a>
+      </li>
+      {hosts.map((host, i) => (
+        <li data-host={host}>
+          <a class="option" href={links.site(host) + query} data-state={shown && i === 1 ? "hover" : undefined}>
+            <SiteName host={host} />
+          </a>
+        </li>
+      ))}
+    </ul>
+    <p class="none quiet" hidden>
+      No sites match
+    </p>
+  </div>
+</narthex-menu>
+
+<script>
+  import "../../scripts/menu";
+</script>
+
+<style>
+  narthex-menu :global(.site-menu-button) {
+    anchor-name: --site-menu;
+  }
+  .menu {
+    position: absolute;
+    inset: auto;
+    top: calc(anchor(bottom) + 8px);
+    left: anchor(left);
+    position-anchor: --site-menu;
+    position-try-fallbacks: flip-inline;
+    width: 320px;
+    max-width: calc(100vw - 32px);
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--foreground);
+    background: var(--background);
+    color: var(--foreground);
+    opacity: 0;
+    transform: scale(0.96);
+    transform-origin: top left;
+    transition:
+      opacity 120ms ease-out,
+      transform 120ms ease-out,
+      overlay 120ms allow-discrete,
+      display 120ms allow-discrete;
+  }
+  .menu:popover-open,
+  .shown {
+    opacity: 1;
+    transform: none;
+    transition-duration: 180ms;
+  }
+  @starting-style {
+    .menu:popover-open {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+  .shown {
+    position: static;
+  }
+  .find {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 52px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted-foreground);
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    outline: none;
+    color: var(--foreground);
+    appearance: none;
+  }
+  input::placeholder {
+    color: var(--muted-foreground);
+    opacity: 1;
+  }
+  ul {
+    max-height: 316px;
+    padding: 4px 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 44px;
+    padding: 0 16px;
+    outline-offset: -2px;
+  }
+  .option:focus-visible,
+  .option[data-state="hover"] {
+    background: var(--muted);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .option:hover {
+      background: var(--muted);
+    }
+  }
+  .option:active {
+    background: var(--secondary);
+  }
+  .none {
+    padding: 0 16px 16px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .menu {
+      transform: none;
+    }
+  }
+  /* The Sites tab does this job on a phone. */
+  @media (width < 768px) {
+    narthex-menu:not(:has(.shown)) {
+      display: none;
+    }
+  }
+</style>

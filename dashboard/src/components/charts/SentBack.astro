@@ -1,0 +1,82 @@
+---
+import type { Stats } from "../../lib/api";
+import { count, fold } from "../../lib/format";
+import { links } from "../../lib/links";
+import Panel from "../shell/Panel.astro";
+import AgentMark from "../ui/AgentMark.astro";
+import SiteName from "../ui/SiteName.astro";
+interface Props {
+  sentBack: Stats["sentBack"];
+  query?: string;
+}
+const { sentBack, query = "" } = Astro.props;
+const hosts = fold(sentBack.hosts, 5);
+const mark = (source: string) => (source === "ChatGPT" ? "OpenAI" : source);
+---
+
+<Panel title="People sent back">
+  <ul class="sources">
+    {sentBack.sources.slice(0, 3).map((s) => (
+      <li>
+        <AgentMark name={mark(s.source)} size={16} />
+        {s.source}
+        <span class="mono">{count(s.n)}</span>
+      </li>
+    ))}
+  </ul>
+  <ul class="hosts">
+    {hosts.top.map((h) => (
+      <li>
+        <a class="row" href={links.site(h.host) + query}>
+          <SiteName host={h.host} />
+          <span class="mono">{count(h.n)}</span>
+        </a>
+      </li>
+    ))}
+    {hosts.more && (
+      <li>
+        <div class="row">
+          <span>{hosts.more.count} more</span>
+          <span class="mono">{count(hosts.more.n)}</span>
+        </div>
+      </li>
+    )}
+  </ul>
+</Panel>
+
+<style>
+  .sources {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+  .sources li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .hosts {
+    margin-top: -4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .hosts li {
+    border-top: 1px solid var(--border);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 44px;
+    margin: 0 -8px;
+    padding: 0 8px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    a.row:hover {
+      background: var(--muted);
+    }
+  }
+  a.row:active {
+    background: var(--secondary);
+  }
+</style>

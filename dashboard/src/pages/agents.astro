@@ -1,0 +1,38 @@
+---
+import Agents from "../components/screens/Agents.astro";
+import PageTitle from "../components/shell/PageTitle.astro";
+import Period from "../components/ui/Period.astro";
+import App from "../layouts/App.astro";
+import type { Agents as AgentsData, ErrorCode } from "../lib/api";
+import { links } from "../lib/links";
+import { Failure } from "../../worker/analytics";
+import { agents, periodOf } from "../../worker/data";
+import ChartError from "./_parts/ChartError.astro";
+import Unavailable from "./_parts/Unavailable.astro";
+
+const period = periodOf(Astro.url);
+const again = links.agents + (period === "7d" ? "" : `?period=${period}`);
+let data: AgentsData | null = null;
+let code: ErrorCode | null = null;
+try {
+  data = await agents(period);
+} catch (error) {
+  code = error instanceof Failure ? error.code : "stats_down";
+}
+const unavailable = code === "token_missing" || code === "token_refused";
+---
+
+<App title="Agents" active="Agents">
+  {unavailable ? (
+    <Unavailable again={again} />
+  ) : data ? (
+    <Agents agents={data} period={period} />
+  ) : (
+    <>
+      <PageTitle text="Agents">
+        <Period current={period} path={links.agents} />
+      </PageTitle>
+      <ChartError again={again} />
+    </>
+  )}
+</App>

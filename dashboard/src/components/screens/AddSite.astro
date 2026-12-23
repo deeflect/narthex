@@ -1,0 +1,178 @@
+---
+import type { Check } from "../../lib/api";
+import { count } from "../../lib/format";
+import { links } from "../../lib/links";
+import PageTitle from "../shell/PageTitle.astro";
+import Section from "../shell/Section.astro";
+import Button from "../ui/Button.astro";
+import Choice from "../ui/Choice.astro";
+import Command from "../ui/Command.astro";
+import Door from "../ui/Door.astro";
+import Field from "../ui/Field.astro";
+import Icon from "../ui/Icon.astro";
+
+/** One GET form: `domain`, then `host`, then `connect`. Every step is an address you can reload. */
+interface Props {
+  /** What was typed. */
+  domain?: string;
+  /** Null until the domain was looked at. The rest of the steps wait for it. */
+  check?: Check | null;
+  host?: "pages" | "worker";
+  connection?: "connected" | "waiting";
+  error?: string;
+}
+const { domain, check, host = "pages", connection, error } = Astro.props;
+const connected = connection === "connected";
+const found = check && [
+  {
+    label: "Sitemap",
+    value: check.sitemap === null ? null : `${count(check.sitemap)} ${check.sitemap === 1 ? "page" : "pages"}`,
+  },
+  {
+    label: "HTML on first load",
+    value: check.html === null ? null : `${Math.round(check.html / 1024)} KB`,
+  },
+];
+const line = { from: -220, to: 105, y: 300 };
+const door = connected ? { height: 600, top: 200, bottom: 360 } : { height: 600, top: 200, bottom: 400 };
+---
+
+<PageTitle text="Add a site" />
+<Section label="Add a site">
+  <div class="split">
+    <form method="get" action={links.add}>
+      <div class="step">
+        <h2 class="heading">Domain</h2>
+        <div class="line">
+          <Field class="grow" label="Domain" name="domain" value={domain} placeholder="example.com" inputmode="url" required error={error} />
+          <Button type="submit" tone="outline">Check</Button>
+        </div>
+        {found && (
+          <ul>
+            {found.map((f) => (
+              <li class:list={{ quiet: f.value === null }}>
+                <Icon name={f.value === null ? "close" : "check"} />
+                {f.label}
+                <span class="mono">{f.value ?? "Not found"}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {check && (
+        <>
+          <div class="step" role="radiogroup" aria-label="How is it hosted?">
+            <h2 class="heading">How is it hosted?</h2>
+            <div class="line choices">
+              <Choice name="host" value="pages" label="Pages or another host" hint="Adds one route" checked={host === "pages"} />
+              <Choice name="host" value="worker" label="Cloudflare Worker" hint="Adds one binding" checked={host === "worker"} />
+            </div>
+          </div>
+          <div class="step">
+            <h2 class="heading">Run this, then deploy</h2>
+            <div class="pages">
+              <Command text={`npm run init -- --domain ${check.domain} --zone-route`} />
+            </div>
+            <div class="worker">
+              <Command text={`npm run init -- --domain ${check.domain}`} />
+            </div>
+          </div>
+          <div class="line end" role="status">
+            {connected ? (
+              <>
+                <Icon name="check" />
+                <span class="strong">Connected</span>
+                <Button href={links.site(check.domain)}>Open site</Button>
+              </>
+            ) : (
+              <>
+                <Button type="submit" name="connect" value="1">
+                  Check connection
+                </Button>
+                {connection === "waiting" && (
+                  <span class="line">
+                    <Icon name="alert" />
+                    Not connected yet
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </form>
+    <div class="door">
+      <Door {...door} before={225} line={line} shut={!connected} />
+    </div>
+  </div>
+</Section>
+
+<style>
+  .split {
+    display: flex;
+    justify-content: space-between;
+    gap: 48px;
+  }
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: 48px;
+    width: 640px;
+    min-width: 0;
+  }
+  .step {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .line {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .line :global(.grow) {
+    flex: 1;
+  }
+  .end,
+  span.line {
+    align-items: center;
+  }
+  .end {
+    min-height: 44px;
+  }
+  ul {
+    margin-top: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 48px;
+    border-top: 1px solid var(--border);
+  }
+  li .mono {
+    margin-left: auto;
+  }
+  /* The command follows the choice above it. */
+  form:has([value="worker"]:checked) .pages,
+  form:not(:has([value="worker"]:checked)) .worker {
+    display: none;
+  }
+  .door {
+    width: 520px;
+    height: 600px;
+    flex-shrink: 0;
+  }
+  @media (width < 1200px) {
+    .door {
+      display: none;
+    }
+  }
+  @media (width < 768px) {
+    .choices {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+</style>

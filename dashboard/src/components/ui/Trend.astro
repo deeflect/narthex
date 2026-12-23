@@ -1,0 +1,38 @@
+---
+interface Props {
+  values: number[];
+  tone?: "ink" | "accent";
+  /** Shares never start at zero, or every line would be flat. */
+  share?: boolean;
+  width?: number;
+  height?: number;
+}
+const { values, tone = "ink", share, width = 228, height = 32 } = Astro.props;
+const low = share ? Math.min(...values) - 1 : 0;
+const high = Math.max(...values, low + 1);
+const points = values
+  .map((v, i) => `${((i * width) / Math.max(1, values.length - 1)).toFixed(1)},${(height - 2 - ((v - low) / (high - low)) * (height - 4)).toFixed(1)}`)
+  .join(" ");
+---
+
+<svg class:list={["trend", tone]} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={`height:${height}px`} aria-hidden="true">
+  <polyline points={points}></polyline>
+</svg>
+
+<style>
+  .trend {
+    width: 100%;
+    overflow: visible;
+    fill: none;
+    stroke: var(--foreground);
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+  .accent {
+    stroke: var(--accent);
+  }
+  polyline {
+    vector-effect: non-scaling-stroke;
+  }
+</style>

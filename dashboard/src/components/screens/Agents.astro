@@ -1,0 +1,41 @@
+---
+import type { Agents, Period as PeriodId } from "../../lib/api";
+import { count, percent } from "../../lib/format";
+import { links } from "../../lib/links";
+import AgentTable from "../charts/AgentTable.astro";
+import Tile from "../charts/Tile.astro";
+import PageTitle from "../shell/PageTitle.astro";
+import Section from "../shell/Section.astro";
+import Period from "../ui/Period.astro";
+
+interface Props {
+  agents: Agents;
+  period: PeriodId;
+}
+const { agents, period } = Astro.props;
+const all = Math.max(
+  1,
+  agents.purposes.reduce((sum, p) => sum + p.n, 0),
+);
+const names = { answering: "Answering someone", search: "Building search", training: "Training" };
+---
+
+<PageTitle text={`${agents.rows.length} ${agents.rows.length === 1 ? "agent" : "agents"}`}>
+  <Period current={period} path={links.agents} />
+</PageTitle>
+<div class="tiles">
+  {agents.purposes.map((p) => (
+    <div class="tile">
+      <Tile label={names[p.purpose]} figure={count(p.n)} note={`${percent((p.n / all) * 100)} of visits`} trend={p.trend} />
+    </div>
+  ))}
+</div>
+<Section label="Agents" tight>
+  <AgentTable agents={agents} period={period} />
+</Section>
+
+<style>
+  .tiles {
+    margin-bottom: 32px;
+  }
+</style>

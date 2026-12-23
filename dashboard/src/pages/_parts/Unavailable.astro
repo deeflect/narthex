@@ -1,0 +1,15 @@
+---
+import Empty from "../../components/screens/Empty.astro";
+import Button from "../../components/ui/Button.astro";
+import Command from "../../components/ui/Command.astro";
+
+interface Props {
+  again: string;
+}
+const { again } = Astro.props;
+---
+
+<Empty title="Can’t read your visits" text="Your sites still work. Narthex needs a Cloudflare token that can read Account Analytics.">
+  <Command text="npm run token" />
+  <Button href={again}>Try again</Button>
+</Empty>

@@ -1,0 +1,59 @@
+---
+import Loading from "../components/screens/Loading.astro";
+import App from "../layouts/App.astro";
+import type { ErrorCode, Stats } from "../lib/api";
+import { links } from "../lib/links";
+import { Failure } from "../../worker/analytics";
+import { periodOf, stats, zone } from "../../worker/data";
+import OverviewBody from "./_parts/OverviewBody.astro";
+
+const period = periodOf(Astro.url);
+const tz = zone(Astro.request);
+const askedAgent = Astro.url.searchParams.get("agent");
+const again = links.overview + (period === "7d" ? "" : `?period=${period}`);
+const sameOrigin = Astro.request.headers.get("Sec-Fetch-Site") === "same-origin";
+
+let loaded: { ok: true; data: Stats } | { ok: false; code: ErrorCode } | undefined;
+let title = "Overview";
+if (sameOrigin) {
+  try {
+    const data = await stats(period, tz);
+    loaded = { ok: true, data };
+    if (askedAgent && data.flow.some((f) => f.agent === askedAgent)) title = askedAgent;
+  } catch (error) {
+    loaded = { ok: false, code: error instanceof Failure ? error.code : "stats_down" };
+  }
+}
+---
+
+<App title={title} active="Overview">
+  {loaded ? (
+    <OverviewBody period={period} tz={tz} askedAgent={askedAgent} again={again} loaded={loaded} />
+  ) : (
+    <>
+      <div class="loading">
+        <Loading period={period} />
+      </div>
+      <OverviewBody period={period} tz={tz} askedAgent={askedAgent} again={again} />
+    </>
+  )}
+</App>
+
+<style>
+  .loading {
+    animation: show 1ms 200ms both;
+  }
+  .loading:has(+ :global(.ready)) {
+    display: none;
+  }
+  @keyframes show {
+    from {
+      opacity: 0;
+      visibility: hidden;
+    }
+    to {
+      opacity: 1;
+      visibility: visible;
+    }
+  }
+</style>

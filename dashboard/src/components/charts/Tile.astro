@@ -1,0 +1,43 @@
+---
+import Trend from "../ui/Trend.astro";
+/** A name, a figure, what it means and its line. Sits in a `.tiles` grid, inside a `.tile`. */
+interface Props {
+  label: string;
+  figure: string;
+  note?: string;
+  /** The part of the note that small screens leave out. */
+  against?: string;
+  trend: number[];
+  accent?: boolean;
+  share?: boolean;
+}
+const { label, figure, note, against, trend, accent, share } = Astro.props;
+---
+
+<span class="small label">{label}</span>
+<span class="figure">{figure}</span>
+{note && (
+  <span class="small note">
+    {note} {against && <span class="against">{against}</span>}
+  </span>
+)}
+<span class="trend">
+  <Trend values={trend} tone={accent ? "accent" : "ink"} share={share} />
+</span>
+
+<style>
+  .trend {
+    display: block;
+    width: 100%;
+    margin-top: auto;
+    padding-top: 10px;
+  }
+  .note {
+    white-space: nowrap;
+  }
+  @media (width < 1200px) {
+    .against {
+      display: none;
+    }
+  }
+</style>

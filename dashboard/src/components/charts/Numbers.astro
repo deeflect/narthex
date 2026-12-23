@@ -1,0 +1,92 @@
+---
+import type { Stats } from "../../lib/api";
+import { change, count, percent } from "../../lib/format";
+import Columns, { type Measure } from "./Columns.astro";
+import Tile from "./Tile.astro";
+
+/** Five numbers that are also the tabs of the chart under them. */
+interface Props {
+  stats: Stats;
+  /** Shows one tile state on the system boards. */
+  state?: "hover" | "focus";
+}
+const { stats, state } = Astro.props;
+const tiles: { id: Measure; label: string; accent?: boolean }[] = [
+  { id: "visits", label: "Agent visits" },
+  { id: "markdown", label: "Markdown pages", accent: true },
+  { id: "smaller", label: "Smaller than HTML", accent: true },
+  { id: "sentBack", label: "People sent back" },
+  { id: "missing", label: "Missing pages" },
+];
+---
+
+<narthex-tabs>
+  <div class="tiles" role="tablist" aria-label="Numbers">
+    {tiles.map((tile, i) => {
+      const kpi = stats.kpis[tile.id];
+      const share = tile.id === "smaller";
+      const moved = change(kpi.change, stats.period, share ? "pts" : "%");
+      return (
+        <button
+          type="button"
+          class="tile"
+          role="tab"
+          id={`tab-${tile.id}`}
+          aria-controls={`panel-${tile.id}`}
+          aria-selected={i === 0 ? "true" : "false"}
+          tabindex={i === 0 ? 0 : -1}
+          data-state={i === 1 ? state : undefined}
+        >
+          <Tile
+            label={tile.label}
+            figure={share ? percent(kpi.value, 1) : count(kpi.value)}
+            note={moved?.amount}
+            against={moved?.against}
+            trend={kpi.trend}
+            accent={tile.accent}
+            share={share}
+          />
+        </button>
+      );
+    })}
+  </div>
+  {tiles.map((tile, i) => (
+    <div class="panel" role="tabpanel" id={`panel-${tile.id}`} aria-labelledby={`tab-${tile.id}`} hidden={i > 0}>
+      <Columns stats={stats} measure={tile.id} />
+    </div>
+  ))}
+</narthex-tabs>
+
+<script>
+  import "../../scripts/tabs";
+</script>
+
+<style>
+  narthex-tabs {
+    display: block;
+  }
+  .tile {
+    outline-offset: -2px;
+  }
+  .tile[aria-selected="true"] {
+    border-top-color: var(--foreground);
+  }
+  .tile[aria-selected="true"] :global(.label) {
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tile:hover {
+      background: var(--muted);
+    }
+  }
+  .tile[data-state="hover"] {
+    background: var(--muted);
+  }
+  .tile:active {
+    background: var(--secondary);
+  }
+  .panel {
+    padding-top: 24px;
+  }
+</style>

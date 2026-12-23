@@ -1,4 +1,4 @@
-import { defineConfig, bindings, triggers } from 'cf/config';
+import { bindings, defineConfig, triggers } from 'cf/config';
 
 export default defineConfig({
   worker: {
@@ -9,14 +9,14 @@ export default defineConfig({
     previewUrls: false,
     observability: { enabled: true, headSamplingRate: 0.1 },
     env: {
-      // Optional: Cloudflare Analytics Engine dataset for AI bot & token telemetry
-      // AGENT_TELEMETRY: bindings.analyticsEngine({ dataset: 'agent_edge_events' }),
-      // Optional: KV namespace for daily sitemap-diff IndexNow state
-      // INDEXNOW_STATE: bindings.kv({ id: '<your-kv-namespace-id>' }),
+      // Analytics Engine dataset for AI bot, search, and dashboard telemetry
+      AGENT_TELEMETRY: bindings.analyticsEngineDataset({ name: 'agent_edge_events' }),
+      // KV namespace for daily sitemap page lists and IndexNow state (auto-provisioned on cf deploy)
+      INDEXNOW_STATE: bindings.kv(),
     },
     triggers: [
-      // Optional: daily sitemap-diff IndexNow cron
-      // triggers.scheduled({ schedule: '0 7 * * *' }),
+      // Daily sitemap page-list refresh and optional IndexNow submission
+      triggers.scheduled({ schedule: '0 7 * * *' }),
       // Optional: Zone Routes for Cloudflare Pages or proxied origins
       // triggers.fetch({ pattern: 'example.com/*', zone: 'example.com' }),
     ],

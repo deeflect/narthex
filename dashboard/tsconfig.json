@@ -1,0 +1,5 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "compilerOptions": { "types": ["@cloudflare/workers-types", "astro/client"], "allowImportingTsExtensions": true, "noEmit": true },
+  "include": [".astro/types.d.ts", "src", "worker", "cloudflare.config.ts"]
+}

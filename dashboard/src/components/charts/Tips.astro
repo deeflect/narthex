@@ -1,0 +1,65 @@
+---
+/** Wrap a chart in it: every `data-tip` inside gets the hover card. */
+interface Props {
+  label: string;
+  /** Marks per row, when up and down should move between rows. */
+  row?: number;
+}
+const { label, row } = Astro.props;
+---
+
+<narthex-tips data-row={row} role="group" aria-label={label}>
+  <slot />
+</narthex-tips>
+
+<script>
+  import "../../scripts/tips";
+</script>
+
+<style is:global>
+  narthex-tips {
+    position: relative;
+    display: block;
+  }
+  narthex-tips [data-tip] {
+    cursor: default;
+  }
+  .tip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 220px;
+    padding: 12px 14px;
+    border: 1px solid var(--foreground);
+    background: var(--background);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease-out;
+  }
+  .tip[data-shown] {
+    opacity: 1;
+  }
+  .tip-title {
+    padding-bottom: 4px;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+  }
+  .tip-row,
+  .tip-row > .small {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tip-row {
+    justify-content: space-between;
+  }
+  .tip .swatch {
+    width: 10px;
+    height: 10px;
+  }
+</style>

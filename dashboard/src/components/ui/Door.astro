@@ -1,0 +1,75 @@
+---
+/**
+ * The brand's door: a wall with a gap, the leaf, and the arc it swings through.
+ * Shut means nothing can come in yet: first setup, unknown passkey, no sites, not connected, loading.
+ */
+interface Props {
+  height: number;
+  /** The gap in the wall. */
+  top: number;
+  bottom: number;
+  shut?: boolean;
+  /** One dashed line to the wall and, when open, one solid line on. */
+  line?: { from: number; to: number; y?: number };
+  /** Space left of the wall. */
+  before?: number;
+  /** Seen from the other side of the plan: the wall runs across, and the line comes down. */
+  across?: boolean;
+  class?: string;
+}
+const { height, top, bottom, shut, line, before = 0, across, class: extra } = Astro.props;
+const r = bottom - top;
+const width = before + 15 + r + 8;
+const y = (line?.y ?? (top + bottom) / 2) + 0.5;
+---
+
+<svg class:list={["door", { shut }, extra]} width={across ? height : width} height={across ? width : height} aria-hidden="true">
+  <g transform={across ? `matrix(0 1 1 0 0 ${before})` : `translate(${before} 0)`}>
+    <path d={`M.5 24V${top - 14}M14.5 24V${top - 14}M.5 ${bottom + 14}V${height - 24}M14.5 ${bottom + 14}V${height - 24}`}></path>
+    <path class="cut" d={`M.5 0V24M14.5 0V24M.5 ${height - 24}V${height}M14.5 ${height - 24}V${height}`}></path>
+    <path class="jamb" d={`M0 ${top - 14}h15v14h-15zM0 ${bottom}h15v14h-15z`}></path>
+    {shut ? (
+      <path d={`M5.5 ${top}V${bottom}M10.5 ${top}V${bottom}`} />
+    ) : (
+      <>
+        <path class="arc" pathLength="1" d={`M${14 + r} ${bottom - 7}A${r} ${r} 0 0 0 14 ${top}.5`} />
+        <g class="leaf" style={`transform-origin:14px ${bottom}px`}>
+          <path d={`M14 ${bottom - 6}.5H${8 + r}M14 ${bottom}.5H${8 + r}`} />
+          <circle cx={14 + r} cy={bottom - 1} r="6" />
+        </g>
+      </>
+    )}
+    {line && (
+      <>
+        <path d={`M${line.from - 4.5} ${y - 4}h8v8h-8z`} />
+        <path class="arrive" d={`M${line.from + 4} ${y}H-4`} />
+        {!shut && <path class="receive" d={`M16 ${y}H${line.to}m0 0a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0`} />}
+      </>
+    )}
+  </g>
+</svg>
+
+<style>
+  .door {
+    overflow: visible;
+    fill: none;
+    stroke: var(--foreground);
+  }
+  .cut {
+    stroke-dasharray: 4 5;
+  }
+  .jamb {
+    fill: var(--foreground);
+    stroke: none;
+  }
+  circle {
+    fill: var(--background);
+  }
+  .arrive {
+    stroke-dasharray: 14 10;
+  }
+  .receive {
+    stroke: var(--accent);
+    stroke-width: 1.5;
+  }
+</style>

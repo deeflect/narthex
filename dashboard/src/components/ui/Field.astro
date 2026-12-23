@@ -1,0 +1,117 @@
+---
+import type { HTMLAttributes } from "astro/types";
+import type { IconName } from "../../lib/icons";
+import Icon from "./Icon.astro";
+interface Props extends HTMLAttributes<"input"> {
+  label: string;
+  /** Shows the label above the field. Otherwise it is only read out. */
+  labelled?: boolean;
+  icon?: IconName;
+  /** A fixed start, like the site's own address. */
+  lead?: string;
+  error?: string;
+  pill?: boolean;
+  large?: boolean;
+  state?: "hover" | "focus";
+}
+const { label, labelled, icon, lead, error, pill, large, state, id, class: extra, ...rest } = Astro.props;
+const name = id ?? `field-${label.toLowerCase().replaceAll(" ", "-")}`;
+---
+
+<div class:list={["wrap", extra]}>
+  {labelled && <label for={name}>{label}</label>}
+  <div class:list={["field", { pill, large, bad: error }]} data-state={state}>
+    {icon && <Icon name={icon} />}
+    {lead && <span class="mono quiet">{lead}</span>}
+    <input
+      id={name}
+      class:list={[{ mono: !pill }]}
+      aria-label={labelled ? undefined : label}
+      aria-invalid={error ? "true" : undefined}
+      aria-describedby={error ? `${name}-error` : undefined}
+      autocomplete="off"
+      autocapitalize="off"
+      spellcheck="false"
+      {...rest}
+    />
+  </div>
+  {error && (
+    <p class="error" id={`${name}-error`} role="alert">
+      <Icon name="alert" size={14} />
+      {error}
+    </p>
+  )}
+</div>
+
+<style>
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--border-strong);
+    transition: border-color var(--hover);
+  }
+  .field > :global(svg) {
+    color: var(--muted-foreground);
+  }
+  .large {
+    height: 52px;
+  }
+  .large input {
+    font-size: 16px;
+    letter-spacing: 0.08em;
+  }
+  .pill {
+    border-radius: var(--radius-pill);
+  }
+  .bad {
+    border-color: var(--foreground);
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    outline: none;
+  }
+  input::placeholder {
+    color: var(--muted-foreground);
+    opacity: 1;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .field:hover:not(:has(:disabled)) {
+      border-color: var(--foreground);
+    }
+  }
+  .field[data-state="hover"] {
+    border-color: var(--foreground);
+  }
+  .field:has(input:focus-visible) {
+    outline: 2px solid var(--foreground);
+    outline-offset: 2px;
+  }
+  .field:has(:disabled) {
+    border-color: var(--border);
+    color: var(--muted-foreground);
+  }
+  .error {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  /* Under 16px, iOS zooms the page into the field. */
+  @media (pointer: coarse) {
+    input {
+      font-size: 16px;
+    }
+  }
+</style>

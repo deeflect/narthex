@@ -1,0 +1,325 @@
+import { engines, familyOf, purposeOf } from "../src/lib/agents.ts";
+import type { Agents, Bucket, Kpi, Period, Purpose, SiteRow, Stats } from "../src/lib/api.ts";
+
+const hour = 3_600_000;
+export const kinds = ["ai_crawler", "markdown", "ai_referral", "not_found_recovery"];
+export const shape: Record<Period, { hours: number; bucket: number; weight: number; trend: number }> = {
+  "24h": { hours: 24, bucket: 1, weight: 3, trend: 2 },
+  "7d": { hours: 168, bucket: 4, weight: 24, trend: 12 },
+  "30d": { hours: 720, bucket: 24, weight: 72, trend: 48 },
+};
+/** n = events, h/m = HTML and Markdown bytes. Analytics Engine sends whole numbers as strings. */
+export interface Row {
+  t?: string;
+  host?: string;
+  path?: string;
+  a: string;
+  k: string;
+  n: number | string;
+  h?: number | string;
+  m?: number | string;
+}
+/** Agents first counted later than the rest, so weeks stay comparable. */
+export type Added = { at: number; actors: Set<string> } | null;
+export function parseAdded(value = ""): Added {
+  const [at, ...actors] = value.trim().split(/\s+/);
+  const time = Date.parse(at);
+  return Number.isFinite(time) && actors.length ? { at: time, actors: new Set(actors) } : null;
+}
+
+const utc = (t: string) => Date.parse(t.replace(" ", "T") + "Z");
+const sum = (rows: Row[], k: string, f: "n" | "h" | "m" = "n") => rows.reduce((s, r) => (r.k === k ? s + Number(r[f] ?? 0) : s), 0);
+const smaller = (h: number, m: number) => (h ? 100 * (1 - m / h) : 0);
+function group<T>(rows: T[], key: (r: T) => string | undefined, n: (r: T) => number) {
+  const out = new Map<string, number>();
+  for (const r of rows) {
+    const k = key(r);
+    if (k !== undefined) out.set(k, (out.get(k) ?? 0) + n(r));
+  }
+  return [...out].sort((a, b) => b[1] - a[1]);
+}
+const N = (r: Row) => Number(r.n);
+
+/** Local wall-clock parts for hour starts. Cached per offset because Intl is slow. */
+export function clock(tz: string) {
+  const f = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+  });
+  const seen = new Map<number, number>();
+  /** Milliseconds to add to UTC to read local time with the UTC getters. */
+  return (ms: number) => {
+    const at = Math.floor(ms / hour) * hour;
+    let off = seen.get(at);
+    if (off === undefined) {
+      const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, Number(x.value)]));
+      off = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - at;
+      seen.set(at, off);
+    }
+    return off;
+  };
+}
+const floorTo = (ms: number, size: number, off: (ms: number) => number) => {
+  const wall = Math.floor((ms + off(ms)) / size) * size;
+  // The clock may change between the bucket start and `ms`, so ask again at the start.
+  return wall - off(wall - off(ms));
+};
+/** Start of the local bucket that holds `ms`, as UTC. Buckets of a day or more start at local midnight. */
+function floorLocal(ms: number, hours: number, off: (ms: number) => number, origin: number) {
+  const size = hours * hour;
+  if (hours <= 24) return floorTo(ms, size, off);
+  const first = floorTo(origin, 24 * hour, off);
+  return first + Math.floor((ms - first) / size) * size;
+}
+
+export interface Input {
+  period: Period;
+  tz: string;
+  end: number;
+  /** Hourly, by actor and kind. */
+  hours: Row[];
+  /** Whole period, by host, actor and kind. */
+  totals: Row[];
+  prev: Row[];
+  /** Agent visits by host and path. */
+  paths: Row[];
+  added: Added;
+  /** Registered sites, as the host agents see. */
+  registered: string[];
+  /** Same site for www and bare hosts. */
+  same: (host: string) => string;
+  /** Set for one site: its missing pages. */
+  missing?: Row[];
+}
+
+const change = (now: number, before: number) => (before ? 100 * (now / before - 1) : null);
+function trendOf(rows: Row[], start: number, hours: number, bins: number, pick: (r: Row) => number) {
+  const out = Array<number>(bins).fill(0);
+  for (const r of rows) out[Math.max(0, Math.min(bins - 1, Math.floor(((utc(r.t!) - start) * bins) / (hours * hour))))] += pick(r);
+  return out;
+}
+export function allHosts(totals: Row[], registered: string[], same: (host: string) => string) {
+  const seen = group(
+    totals.filter((r) => r.k === "ai_crawler"),
+    (r) => r.host,
+    N,
+  );
+  for (const [host] of group(totals, (r) => r.host, N)) if (!seen.some(([h]) => h === host)) seen.push([host, 0]);
+  const have = new Set(seen.map(([h]) => same(h)));
+  return [...seen, ...registered.filter((h) => !have.has(same(h))).map((h) => [h, 0] as [string, number])];
+}
+
+export function buildStats(input: Input): Stats {
+  const { period, end, hours, totals, prev, paths, added, tz } = input;
+  const s = shape[period],
+    start = end - s.hours * hour,
+    off = clock(tz);
+  const of = (k: string) => (r: Row) => (r.k === k ? N(r) : 0);
+  const bins = Math.round(s.hours / s.trend);
+  const trend = (k: string) => trendOf(hours, start, s.hours, bins, of(k));
+  const count = (k: string): Kpi => ({ value: sum(totals, k), change: change(sum(totals, k), sum(prev, k)), trend: trend(k) });
+
+  // Agents that were not counted for the whole of both periods would fake a rise.
+  const late = added && added.at > start - s.hours * hour ? added.actors : new Set<string>();
+  const old = (rows: Row[]) =>
+    sum(
+      rows.filter((r) => !late.has(r.a)),
+      "ai_crawler",
+    );
+  const visits = { ...count("ai_crawler"), change: change(old(totals), old(prev)) };
+
+  const h = sum(totals, "markdown", "h"),
+    m = sum(totals, "markdown", "m");
+  const ph = sum(prev, "markdown", "h"),
+    pm = sum(prev, "markdown", "m");
+  const md = hours.filter((r) => r.k === "markdown");
+  const th = trendOf(md, start, s.hours, 7, (r) => Number(r.h)),
+    tm = trendOf(md, start, s.hours, 7, (r) => Number(r.m));
+
+  const buckets = new Map<number, Bucket>(),
+    weight = new Map<number, { t: string; html: number; md: number }>();
+  const slot = <T>(map: Map<number, T>, at: number, make: (t: string) => T) => {
+    let v = map.get(at);
+    if (!v) map.set(at, (v = make(new Date(at).toISOString())));
+    return v;
+  };
+  const bucket = (ms: number) =>
+    slot(buckets, floorLocal(ms, s.bucket, off, start), (t) => ({
+      t,
+      answering: 0,
+      search: 0,
+      training: 0,
+      markdown: 0,
+      sentBack: 0,
+      missing: 0,
+      html: 0,
+      md: 0,
+    }));
+  const weigh = (ms: number) => slot(weight, floorLocal(ms, s.weight, off, start), (t) => ({ t, html: 0, md: 0 }));
+  for (let ms = start; ms < end; ms += hour) {
+    bucket(ms);
+    weigh(ms);
+  }
+  const heat = period === "24h" ? null : Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+  for (const r of hours) {
+    const ms = utc(r.t!),
+      b = bucket(ms),
+      n = N(r);
+    if (r.k === "ai_crawler") {
+      b[purposeOf(r.a)] += n;
+      if (heat) {
+        const local = new Date(ms + off(ms));
+        heat[(local.getUTCDay() + 6) % 7][local.getUTCHours()] += n;
+      }
+    } else if (r.k === "markdown") {
+      b.markdown += n;
+      b.html += Number(r.h);
+      b.md += Number(r.m);
+      const w = weigh(ms);
+      w.html += Number(r.h);
+      w.md += Number(r.m);
+    } else if (r.k === "ai_referral") b.sentBack += n;
+    else if (r.k === "not_found_recovery") b.missing += n;
+  }
+
+  const visitsRows = totals.filter((r) => r.k === "ai_crawler");
+  const flow = new Map<string, { agent: string; host: string; n: number }>();
+  for (const r of visitsRows) {
+    const agent = familyOf(r.a) ?? r.a,
+      key = agent + " " + r.host;
+    const f = flow.get(key) ?? { agent, host: r.host!, n: 0 };
+    f.n += N(r);
+    flow.set(key, f);
+  }
+  const top = new Map<string, { host: string; path: string; n: number }>();
+  let unnamed = 0;
+  for (const r of paths) {
+    if (r.path!.includes("[redacted]")) unnamed += N(r);
+    else if (!/^\/(?:robots\.txt|llms(?:-full)?\.txt|agents\.md|\.well-known\/.*)$/.test(r.path!)) {
+      const key = r.host! + r.path,
+        p = top.get(key) ?? { host: r.host!, path: r.path!, n: 0 };
+      p.n += N(r);
+      top.set(key, p);
+    }
+  }
+  const back = totals.filter((r) => r.k === "ai_referral");
+  const hosts = allHosts(totals, input.registered, input.same);
+  const look = hosts
+    .flatMap(([host]) => {
+      const rows = totals.filter((r) => r.host === host),
+        small = smaller(sum(rows, "markdown", "h"), sum(rows, "markdown", "m"));
+      const out: Stats["look"] = [];
+      if (sum(rows, "markdown") >= 20 && small < 67) out.push({ host, reason: "small", value: small });
+      if (sum(rows, "not_found_recovery") >= 20) out.push({ host, reason: "missing", value: sum(rows, "not_found_recovery") });
+      return out;
+    })
+    .sort((a, b) => (a.reason === b.reason ? (a.reason === "small" ? a.value - b.value : b.value - a.value) : a.reason === "small" ? -1 : 1));
+
+  const stats: Stats = {
+    period,
+    tz,
+    start: new Date(start).toISOString(),
+    end: new Date(end).toISOString(),
+    sites: hosts.length,
+    kpis: {
+      visits,
+      markdown: count("markdown"),
+      smaller: { value: smaller(h, m), change: h && ph ? smaller(h, m) - smaller(ph, pm) : null, trend: th.map((v, i) => smaller(v, tm[i])) },
+      sentBack: count("ai_referral"),
+      missing: count("not_found_recovery"),
+    },
+    bucketHours: s.bucket,
+    buckets: [...buckets].sort((a, b) => a[0] - b[0]).map(([, b]) => b),
+    counted:
+      added && added.at > start && added.at < end
+        ? { at: new Date(added.at).toISOString(), agents: new Set([...added.actors].map((a) => familyOf(a) ?? a)).size }
+        : null,
+    flow: [...flow.values()].sort((a, b) => b.n - a.n),
+    heat,
+    weightHours: s.weight,
+    weight: [...weight].sort((a, b) => a[0] - b[0]).map(([, w]) => w),
+    pages: { top: [...top.values()].sort((a, b) => b.n - a.n).slice(0, 8), unnamed },
+    sentBack: {
+      sources: group(back, (r) => engines[r.a]?.[0] ?? r.a, N).map(([source, n]) => ({ source, n })),
+      hosts: group(back, (r) => r.host, N).map(([host, n]) => ({ host, n })),
+    },
+    look: look.slice(0, 5),
+  };
+  if (input.missing) {
+    // Redacted tails read as "/projects/…", and paths with no public part share one row.
+    const rows = group(
+      input.missing,
+      (r) => {
+        const at = r.path!.indexOf("[redacted]");
+        return at < 0 ? r.path : at > 1 ? r.path!.slice(0, at) + "…" : "";
+      },
+      N,
+    );
+    const named = rows.filter(([p]) => p).slice(0, 4),
+      rest = rows.filter((r) => !named.includes(r));
+    const other = rest.reduce((t, [, n]) => t + n, 0);
+    stats.missingPages = [...named.map(([path, n]) => ({ path, n })), ...(other ? [{ path: null, n: other }] : [])];
+  }
+  return stats;
+}
+
+export function buildSites(totals: Row[], trends: Row[], end: number, period: Period, registered: string[], same: (host: string) => string): SiteRow[] {
+  const s = shape[period],
+    start = end - s.hours * hour,
+    bins = Math.round(s.hours / s.trend);
+  return allHosts(totals, registered, same).map(([host, visits]) => {
+    const rows = totals.filter((r) => r.host === host),
+      pages = sum(rows, "markdown");
+    return {
+      host,
+      visits,
+      markdown: pages,
+      trend: trendOf(
+        trends.filter((r) => r.host === host),
+        start,
+        s.hours,
+        bins,
+        N,
+      ),
+      smaller: pages ? smaller(sum(rows, "markdown", "h"), sum(rows, "markdown", "m")) : null,
+      sentBack: sum(rows, "ai_referral"),
+      missing: sum(rows, "not_found_recovery"),
+    };
+  });
+}
+
+export function buildAgents(hours: Row[], totals: Row[], end: number, period: Period): Agents {
+  const s = shape[period],
+    start = end - s.hours * hour,
+    bins = Math.round(s.hours / s.trend);
+  const rows = new Map<string, Agents["rows"][number]>();
+  const row = (agent: string) => {
+    let r = rows.get(agent);
+    if (!r) rows.set(agent, (r = { agent, answering: 0, search: 0, training: 0, markdown: 0, sentBack: 0 }));
+    return r;
+  };
+  let unnamed = 0;
+  for (const r of totals) {
+    const agent = r.k === "ai_referral" ? engines[r.a]?.[1] : familyOf(r.a);
+    if (r.k === "markdown" && !agent) unnamed += N(r);
+    if (!agent) continue;
+    if (r.k === "ai_crawler") row(agent)[purposeOf(r.a)] += N(r);
+    else if (r.k === "markdown") row(agent).markdown += N(r);
+    else if (r.k === "ai_referral") row(agent).sentBack += N(r);
+  }
+  const all = (r: Agents["rows"][number]) => r.answering + r.search + r.training;
+  const visits = hours.filter((r) => r.k === "ai_crawler");
+  return {
+    purposes: (["answering", "search", "training"] as Purpose[]).map((purpose) => {
+      const mine = visits.filter((r) => purposeOf(r.a) === purpose);
+      return { purpose, n: mine.reduce((t, r) => t + N(r), 0), trend: trendOf(mine, start, s.hours, bins, N) };
+    }),
+    rows: [...rows.values()].sort((a, b) => all(b) - all(a)),
+    unnamed,
+  };
+}

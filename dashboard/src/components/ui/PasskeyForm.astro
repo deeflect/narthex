@@ -1,0 +1,27 @@
+---
+import Button from "./Button.astro";
+import Field from "./Field.astro";
+/** Names the new passkey. The browser then asks for the passkey itself. */
+interface Props {
+  /** The dialog that Cancel closes. */
+  dialog: string;
+  name?: string;
+}
+const { dialog, name } = Astro.props;
+---
+
+<form data-passkey="add">
+  <Field id={`${dialog}-name`} label="Name" labelled name="name" value={name} placeholder="MacBook" required maxlength={40} />
+  <div class="actions">
+    <Button type="submit" icon="key">Create passkey</Button>
+    <Button tone="outline" commandfor={dialog} command="close">Cancel</Button>
+  </div>
+</form>
+
+<style>
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+</style>

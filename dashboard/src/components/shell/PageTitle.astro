@@ -1,0 +1,109 @@
+---
+import Icon from "../ui/Icon.astro";
+/** The page's only h1. The slot holds its controls. */
+interface Props {
+  text: string;
+  /** A second line in the quiet colour. */
+  more?: string;
+  icon?: string;
+  back?: { label: string; href: string };
+}
+const { text, more, icon, back } = Astro.props;
+---
+
+<div class="head">
+  {back && (
+    <a class="back" href={back.href}>
+      <Icon name="chevron-left" />
+      {back.label}
+    </a>
+  )}
+  <div class="line">
+    <h1 class="title">
+      {icon && <img src={icon} alt="" width="36" height="36" />}
+      <span>
+        {text}
+        {more && <span class="more">{more}</span>}
+      </span>
+    </h1>
+    <div class="controls">
+      <slot />
+    </div>
+  </div>
+</div>
+
+<style>
+  .head {
+    padding: 40px 0 24px;
+  }
+  .head:has(.back) {
+    padding-top: 32px;
+  }
+  .back {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0 0 16px -4px;
+    color: var(--muted-foreground);
+    transition: color var(--hover);
+  }
+  .back::after {
+    content: "";
+    position: absolute;
+    inset: -10px -8px;
+  }
+  .back:active {
+    color: var(--foreground);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .back:hover {
+      color: var(--foreground);
+    }
+  }
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px 32px;
+  }
+  h1 {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  img {
+    object-fit: contain;
+    overflow: hidden;
+    text-indent: 200%;
+  }
+  .more {
+    display: block;
+    color: var(--muted-foreground);
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .controls:empty {
+    display: none;
+  }
+  @media (width < 768px) {
+    .head {
+      padding-top: 32px;
+    }
+    .head:has(.back) {
+      padding-top: 24px;
+    }
+    .back {
+      margin-bottom: 8px;
+    }
+    .controls {
+      width: 100%;
+    }
+  }
+</style>

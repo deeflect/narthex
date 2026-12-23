@@ -1,0 +1,21 @@
+---
+import SignIn from "../components/screens/SignIn.astro";
+import Layout from "../layouts/Layout.astro";
+
+const asked = Astro.url.searchParams;
+const code = asked.get("error");
+const state = Astro.locals.session === "setup" ? "setup" : asked.has("lost") ? "lost" : code === "unknown_passkey" ? "unknown" : "out";
+const words: Record<string, string> = {
+  bad_code: "That code doesn’t work",
+  expired: "That took too long. Try again",
+  already_here: "This device already has a passkey",
+};
+const error = code && code !== "unknown_passkey" ? (words[code] ?? "That didn’t work. Try again") : undefined;
+---
+
+<Layout title="Sign in">
+  <SignIn state={state} error={error} />
+</Layout>
+<script>
+  import "../scripts/passkey";
+</script>
