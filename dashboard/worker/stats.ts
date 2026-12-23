@@ -20,11 +20,18 @@ export interface Row {
   m?: number | string;
 }
 /** Agents first counted later than the rest, so weeks stay comparable. */
-export type Added = { at: number; actors: Set<string> } | null;
+export type Added = { at: number; actors: Set<string>; prefixes: string[] } | null;
 export function parseAdded(value = ""): Added {
-  const [at, ...actors] = value.trim().split(/\s+/);
+  const [at, ...raw] = value.trim().split(/\s+/);
   const time = Date.parse(at);
-  return Number.isFinite(time) && actors.length ? { at: time, actors: new Set(actors) } : null;
+  if (!Number.isFinite(time) || !raw.length) return null;
+  const actors = new Set<string>();
+  const prefixes: string[] = [];
+  for (const item of raw) {
+    if (item.endsWith("*") && item.length > 1) prefixes.push(item.slice(0, -1));
+    else actors.add(item);
+  }
+  return actors.size || prefixes.length ? { at: time, actors, prefixes } : null;
 }
 
 const utc = (t: string) => Date.parse(t.replace(" ", "T") + "Z");
@@ -103,13 +110,32 @@ function trendOf(rows: Row[], start: number, hours: number, bins: number, pick: 
   for (const r of rows) out[Math.max(0, Math.min(bins - 1, Math.floor(((utc(r.t!) - start) * bins) / (hours * hour))))] += pick(r);
   return out;
 }
+/** Pick one canonical display host per site group so www. and bare hosts merge cleanly. */
+function hostMap(totals: Row[], registered: string[], same: (host: string) => string) {
+  const bySite = new Map<string, Map<string, number>>();
+  for (const r of totals) {
+    if (!r.host) continue;
+    const key = same(r.host);
+    let counts = bySite.get(key);
+    if (!counts) bySite.set(key, (counts = new Map()));
+    counts.set(r.host, (counts.get(r.host) ?? 0) + (r.k === "ai_crawler" ? N(r) * 1000 : N(r)));
+  }
+  const canonical = new Map<string, string>();
+  for (const [key, counts] of bySite) {
+    const best = [...counts].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0];
+    if (best) canonical.set(key, best[0]);
+  }
+  for (const h of registered) if (!canonical.has(same(h))) canonical.set(same(h), h);
+  return (host: string) => canonical.get(same(host)) ?? host;
+}
 export function allHosts(totals: Row[], registered: string[], same: (host: string) => string) {
+  const canon = hostMap(totals, registered, same);
   const seen = group(
     totals.filter((r) => r.k === "ai_crawler"),
-    (r) => r.host,
+    (r) => (r.host ? canon(r.host) : undefined),
     N,
   );
-  for (const [host] of group(totals, (r) => r.host, N)) if (!seen.some(([h]) => h === host)) seen.push([host, 0]);
+  for (const [host] of group(totals, (r) => (r.host ? canon(r.host) : undefined), N)) if (!seen.some(([h]) => h === host)) seen.push([host, 0]);
   const have = new Set(seen.map(([h]) => same(h)));
   return [...seen, ...registered.filter((h) => !have.has(same(h))).map((h) => [h, 0] as [string, number])];
 }
@@ -125,10 +151,11 @@ export function buildStats(input: Input): Stats {
   const count = (k: string): Kpi => ({ value: sum(totals, k), change: change(sum(totals, k), sum(prev, k)), trend: trend(k) });
 
   // Agents that were not counted for the whole of both periods would fake a rise.
-  const late = added && added.at > start - s.hours * hour ? added.actors : new Set<string>();
+  const late = added && added.at > start - s.hours * hour ? added : null;
+  const isLate = (a: string) => !!late && (late.actors.has(a) || late.prefixes.some((p) => a.startsWith(p)));
   const old = (rows: Row[]) =>
     sum(
-      rows.filter((r) => !late.has(r.a)),
+      rows.filter((r) => !isLate(r.a)),
       "ai_crawler",
     );
   const visits = { ...count("ai_crawler"), change: change(old(totals), old(prev)) };
@@ -187,12 +214,14 @@ export function buildStats(input: Input): Stats {
     else if (r.k === "not_found_recovery") b.missing += n;
   }
 
+  const canon = hostMap(totals, input.registered, input.same);
   const visitsRows = totals.filter((r) => r.k === "ai_crawler");
   const flow = new Map<string, { agent: string; host: string; n: number }>();
   for (const r of visitsRows) {
     const agent = familyOf(r.a) ?? r.a,
-      key = agent + " " + r.host;
-    const f = flow.get(key) ?? { agent, host: r.host!, n: 0 };
+      host = canon(r.host!),
+      key = agent + " " + host;
+    const f = flow.get(key) ?? { agent, host, n: 0 };
     f.n += N(r);
     flow.set(key, f);
   }
@@ -201,8 +230,9 @@ export function buildStats(input: Input): Stats {
   for (const r of paths) {
     if (r.path!.includes("[redacted]")) unnamed += N(r);
     else if (!/^\/(?:robots\.txt|llms(?:-full)?\.txt|agents\.md|\.well-known\/.*)$/.test(r.path!)) {
-      const key = r.host! + r.path,
-        p = top.get(key) ?? { host: r.host!, path: r.path!, n: 0 };
+      const host = canon(r.host!),
+        key = host + r.path,
+        p = top.get(key) ?? { host, path: r.path!, n: 0 };
       p.n += N(r);
       top.set(key, p);
     }
@@ -211,10 +241,11 @@ export function buildStats(input: Input): Stats {
   const hosts = allHosts(totals, input.registered, input.same);
   const look = hosts
     .flatMap(([host]) => {
-      const rows = totals.filter((r) => r.host === host),
-        small = smaller(sum(rows, "markdown", "h"), sum(rows, "markdown", "m"));
+      const rows = totals.filter((r) => r.host && canon(r.host) === host),
+        htmlBytes = sum(rows, "markdown", "h"),
+        small = smaller(htmlBytes, sum(rows, "markdown", "m"));
       const out: Stats["look"] = [];
-      if (sum(rows, "markdown") >= 20 && small < 67) out.push({ host, reason: "small", value: small });
+      if (sum(rows, "markdown") >= 20 && htmlBytes > 0 && small < 67) out.push({ host, reason: "small", value: small });
       if (sum(rows, "not_found_recovery") >= 20) out.push({ host, reason: "missing", value: sum(rows, "not_found_recovery") });
       return out;
     })
@@ -246,7 +277,7 @@ export function buildStats(input: Input): Stats {
     pages: { top: [...top.values()].sort((a, b) => b.n - a.n).slice(0, 8), unnamed },
     sentBack: {
       sources: group(back, (r) => engines[r.a]?.[0] ?? r.a, N).map(([source, n]) => ({ source, n })),
-      hosts: group(back, (r) => r.host, N).map(([host, n]) => ({ host, n })),
+      hosts: group(back, (r) => (r.host ? canon(r.host) : undefined), N).map(([host, n]) => ({ host, n })),
     },
     look: look.slice(0, 5),
   };
@@ -271,16 +302,17 @@ export function buildStats(input: Input): Stats {
 export function buildSites(totals: Row[], trends: Row[], end: number, period: Period, registered: string[], same: (host: string) => string): SiteRow[] {
   const s = shape[period],
     start = end - s.hours * hour,
-    bins = Math.round(s.hours / s.trend);
+    bins = Math.round(s.hours / s.trend),
+    canon = hostMap(totals, registered, same);
   return allHosts(totals, registered, same).map(([host, visits]) => {
-    const rows = totals.filter((r) => r.host === host),
+    const rows = totals.filter((r) => r.host && canon(r.host) === host),
       pages = sum(rows, "markdown");
     return {
       host,
       visits,
       markdown: pages,
       trend: trendOf(
-        trends.filter((r) => r.host === host),
+        trends.filter((r) => r.host && canon(r.host) === host),
         start,
         s.hours,
         bins,

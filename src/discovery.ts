@@ -233,7 +233,14 @@ export function agentsMd(site: Site): Response {
     lines.push('- Grounded Q&A (Markdown GET / NLWeb v0.55 POST): `' + origin + known + 'ask?q={question}`');
   const card = mcpCard(site);
   if (card) {
-    lines.push('', '## MCP server', '- Endpoint: `' + card.url + '` (`' + card.transport.type + '`)');
+    const remote = card.transport.type === 'streamable-http' && card.url.startsWith('https://');
+    lines.push(
+      '',
+      '## MCP server',
+      remote
+        ? '- Endpoint: `' + card.url + '` (`' + card.transport.type + '`)'
+        : '- Local transport: `' + card.transport.type + '` (local only; see Server Card for setup)',
+    );
     if (site.edgeMcp) lines.push('- Built-in tools: `search_site`, `read_page`, `send_feedback`');
     lines.push('- Server Card: ' + origin + known + 'mcp/server-card.json');
   }

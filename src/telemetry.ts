@@ -52,21 +52,31 @@ const bots = [
   'PetalBot',
 ];
 const verifiedAiCategories = new Set(['AI Crawler', 'AI Search', 'AI Assistant']);
+const validSigHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const boundaryBots = new Set(['Codex', 'OpenCode', 'Cursor']);
 function sigAgentHost(header?: string | null) {
-  const match = header?.match(
-    /https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)/i,
-  );
-  const host = match?.[1]?.toLowerCase();
-  return host && host.length <= 80 ? host : null;
+  const raw = header?.match(/https:\/\/[^"'\s,;]+/i)?.[0];
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null;
+    const host = parsed.hostname.toLowerCase();
+    return host.length <= 80 && validSigHost.test(host) ? host : null;
+  } catch {
+    return null;
+  }
 }
 export function botFamily(ua = '', meta?: Pick<RequestMeta, 'sigAgent' | 'verifiedBot'>) {
   const normalized = ua
     .toLowerCase()
     .replace(/claude[ -]code/g, 'claudecode')
-    .replace(/codex(?:[-_]mcp[-_]client|[-_]cli[-_]rs|\/)/g, 'codex')
-    .replace(/opencode\//g, 'opencode')
+    .replace(/(?:^|[\s(])codex(?:[-_]mcp[-_]client|[-_]cli[-_]rs|\/)/g, (m) => (m[0] === 'c' ? 'codex/' : m[0] + 'codex/'))
     .replace(/grok-(?:pulse|deepsearch)|xai-searchbot/g, 'grokbot');
-  const matched = bots.find((bot) => normalized.includes(bot.toLowerCase()));
+  const matched = bots.find((bot) => {
+    const key = bot.toLowerCase();
+    if (boundaryBots.has(bot)) return new RegExp(`(?:^|[\\s(])${key}(?:[/_\\s;)]|$)`).test(normalized);
+    return normalized.includes(key);
+  });
   if (matched) return matched;
   // Only trust Signature-Agent / verifiedBotCategory when Cloudflare's edge classified the request as a verified AI bot.
   if (meta?.verifiedBot && verifiedAiCategories.has(meta.verifiedBot)) {

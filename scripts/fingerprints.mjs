@@ -24,8 +24,11 @@ if (!/^\d+$/.test(values.limit) || !Number.isSafeInteger(limit) || limit < 1 || 
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 function detectAccount() {
-  if (values.account) return values.account;
-  if (process.env.CLOUDFLARE_ACCOUNT_ID) return process.env.CLOUDFLARE_ACCOUNT_ID;
+  const explicit = values.account ?? process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (explicit) {
+    if (!/^[0-9a-f]{32}$/.test(explicit)) throw Error('Account ID must be a 32-character hex string');
+    return explicit;
+  }
   for (const file of ['wrangler.jsonc', 'cloudflare.config.ts']) {
     const p = resolve(root, file);
     if (!existsSync(p)) continue;
@@ -47,11 +50,8 @@ function query(sql) {
   return JSON.parse(raw).data ?? [];
 }
 
-const cell = (v, max = 80) =>
-  String(v ?? '')
-    .replaceAll('|', '\\|')
-    .replace(/[\r\n]+/g, ' ')
-    .slice(0, max);
+const trim = (v, max = 80) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, max);
+const cell = (v, max = 80) => trim(v, max).replaceAll('|', '\\|');
 
 function printTable(title, cols, rows) {
   console.log(`\n## ${title} (last ${days}d)\n`);
@@ -86,10 +86,10 @@ const verifiedAi = query(`
   classified: botFamily(r.ua ?? '', { sigAgent: r.sig, verifiedBot: r.vbot }),
   vbot: r.vbot,
   asn: r.asn,
-  org: cell(r.org, 24),
-  sig: cell(r.sig, 34),
-  tls: cell(r.tls_ext, 12),
-  ua: cell(r.ua, 72),
+  org: trim(r.org, 24),
+  sig: trim(r.sig, 34),
+  tls: trim(r.tls_ext, 12),
+  ua: trim(r.ua, 72),
 }));
 
 printTable('Verified AI bots', ['reqs', 'classified', 'vbot', 'asn', 'org', 'sig', 'tls', 'ua'], verifiedAi);
@@ -112,8 +112,8 @@ const signed = query(`
   classified: botFamily(r.ua ?? '', { sigAgent: r.sig, verifiedBot: r.vbot }),
   vbot: r.vbot,
   asn: r.asn,
-  sig: cell(r.sig, 42),
-  ua: cell(r.ua, 64),
+  sig: trim(r.sig, 42),
+  ua: trim(r.ua, 64),
 }));
 
 printTable('RFC 9421 Signature-Agent callers', ['reqs', 'classified', 'vbot', 'asn', 'sig', 'ua'], signed);
@@ -129,9 +129,11 @@ const markdownAccept = query(`
     SUM(sampleInterval) AS reqs
   FROM logs.workersLogs
   WHERE invocationType = 'fetch'
+    AND attributes['$workers.event.request.headers.accept'] != ''
+    AND attributes['$workers.event.request.headers.accept'] != '*/*'
   GROUP BY accept, ua, asn, org, vbot, sig
   ORDER BY reqs DESC
-  LIMIT 1000
+  LIMIT 5000
 `)
   .filter((r) => /markdown/i.test(r.accept ?? ''))
   .slice(0, limit)
@@ -139,9 +141,9 @@ const markdownAccept = query(`
     reqs: r.reqs,
     classified: botFamily(r.ua ?? '', { sigAgent: r.sig, verifiedBot: r.vbot }),
     asn: r.asn,
-    org: cell(r.org, 22),
-    accept: cell(r.accept, 42),
-    ua: cell(r.ua, 64),
+    org: trim(r.org, 22),
+    accept: trim(r.accept, 42),
+    ua: trim(r.ua, 64),
   }));
 
 printTable('Accept: text/markdown callers', ['reqs', 'classified', 'asn', 'org', 'accept', 'ua'], markdownAccept);
@@ -157,18 +159,18 @@ const unnamedMd = query(`
     SUM(sampleInterval) AS reqs
   FROM logs.workersLogs
   WHERE invocationType = 'fetch'
-    AND (url LIKE '%.md' OR url LIKE '%/llms%.txt' OR url LIKE '%/.well-known/%' OR url LIKE '%/agents.md')
+    AND (url LIKE '%.md%' OR url LIKE '%/llms%.txt%' OR url LIKE '%/.well-known/%' OR url LIKE '%/agents.md%')
   GROUP BY ua, asn, org, vbot, sig, tls_ext
   ORDER BY reqs DESC
-  LIMIT 120
+  LIMIT 500
 `)
   .map((r) => ({
     reqs: r.reqs,
     classified: botFamily(r.ua ?? '', { sigAgent: r.sig, verifiedBot: r.vbot }),
     asn: r.asn,
-    org: cell(r.org, 24),
-    tls: cell(r.tls_ext, 12),
-    ua: cell(r.ua, 72),
+    org: trim(r.org, 24),
+    tls: trim(r.tls_ext, 12),
+    ua: trim(r.ua, 72),
   }))
   .filter((r) => r.classified === 'OtherBot' || r.classified === 'Browser/Unknown')
   .slice(0, limit);

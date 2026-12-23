@@ -57,9 +57,10 @@ const sums = "SUM(_sample_interval) AS n, SUM(_sample_interval * double1) AS h, 
 export function reader(env: Source, period: Period, end: number, site?: string) {
   if (!/^\w+$/.test(env.DATASET)) throw new Failure("stats_down", 500);
   const span = shape[period].hours * hour;
+  const bare = site?.replace(/^www\./, "");
   const where = (from: number, to: number, only: string[]) =>
     `FROM ${env.DATASET} WHERE timestamp >= ${at(from)} AND timestamp < ${at(to)} AND blob2 IN (${only.map((k) => `'${k}'`).join(", ")})` +
-    (site ? ` AND blob1 = '${site}'` : "");
+    (bare ? ` AND blob1 IN ('${bare}', 'www.${bare}')` : "");
   const start = end - span;
   return {
     hours: () =>

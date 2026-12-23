@@ -1,6 +1,82 @@
 const decoder = new TextDecoder();
 const staticAssetExt = /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|json|xml|rss|atom|webmanifest|ics)$/i;
 const nonPage404Ext = /\.(?:php|env|bak|sql|yml|yaml|toml|ini|log|txt|xml|json|js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|webmanifest|ics)$/i;
+const protectedSegment = /^(?:api|admin|auth|account|app)$/i;
+function isProtectedPath(pathname) {
+    const decoded = pathname.replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    const stack = [];
+    for (const seg of decoded.split(/[/\\]+/)) {
+        if (seg === '..')
+            stack.pop();
+        else if (seg && seg !== '.')
+            stack.push(seg);
+    }
+    return protectedSegment.test(stack[0] ?? '');
+}
+function splitHeader(value, sep) {
+    const out = [];
+    let start = 0;
+    let quoted = false;
+    for (let i = 0; i < value.length; i++) {
+        const c = value[i];
+        if (quoted && c === '\\')
+            i++;
+        else if (c === '"')
+            quoted = !quoted;
+        else if (!quoted && c === sep) {
+            out.push(value.slice(start, i));
+            start = i + 1;
+        }
+    }
+    if (!quoted)
+        out.push(value.slice(start));
+    return out;
+}
+function wantsMarkdown(accept) {
+    if (!accept)
+        return false;
+    const weights = new Map();
+    for (const range of splitHeader(accept, ',')) {
+        const [media, ...params] = splitHeader(range, ';');
+        const type = media?.trim().toLowerCase();
+        if (!type || !['text/markdown', 'text/html', 'text/*', '*/*'].includes(type))
+            continue;
+        let q;
+        let ok = true;
+        for (const p of params) {
+            if (!p.trim())
+                continue;
+            const m = /^([^\s=]+)=(.+)$/.exec(p.trim());
+            if (!m) {
+                ok = false;
+                break;
+            }
+            if (m[1].toLowerCase() === 'q') {
+                if (q !== undefined || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(m[2])) {
+                    ok = false;
+                    break;
+                }
+                q = Number(m[2]);
+            }
+        }
+        if (ok)
+            weights.set(type, Math.max(weights.get(type) ?? 0, q ?? 1));
+    }
+    const md = weights.get('text/markdown') ?? 0;
+    const html = weights.get('text/html') ?? weights.get('text/*') ?? weights.get('*/*') ?? 0;
+    return md > 0 && md >= html;
+}
+function withVaryAccept(res) {
+    const vary = (res.headers.get('Vary') ?? '')
+        .toLowerCase()
+        .split(',')
+        .map((v) => v.trim());
+    if (vary.includes('*') || vary.includes('accept'))
+        return res;
+    const copy = new Response(res.body, res);
+    copy.headers.append('Vary', 'Accept');
+    return copy;
+}
 // Use a clone for conversions so oversized or unsupported pages can pass through intact.
 export async function limitedBytes(res, maxBytes = 2 * 1024 * 1024) {
     if (Number(res.headers.get('Content-Length')) > maxBytes)
@@ -131,11 +207,15 @@ export async function recover404(request, original, edge, next, corpus, publicSo
             void res.body?.cancel().catch(() => { });
             canonical = target;
         }
-        if (res.status !== 404)
-            return edge.wrap(canonical.href, 'text/markdown', request.method, privateResponse(request, res), {
+        if (res.status !== 404) {
+            const wrapped = await edge.wrap(canonical.href, 'text/markdown', request.method, privateResponse(request, res), {
                 ...meta,
                 mdSuffix: url.pathname,
             });
+            if (!(plan.recover && wrapped.status === 200 && wrapped.headers.get('x-markdown-tokens') === '0'))
+                return wrapped;
+            res = wrapped;
+        }
     }
     if (plan.recover) {
         const recovered = await edge.notFound(url.href, await corpus(), meta);
@@ -185,7 +265,7 @@ export async function withAgentEdge(request, env, next, opts = {}) {
                         !target.username &&
                         !target.password &&
                         !target.pathname.startsWith('/.well-known/') &&
-                        !/^\/(?:api|admin|auth|account|app)(?:\/|$)/i.test(target.pathname)) {
+                        !isProtectedPath(target.pathname)) {
                         const localHandler = env.ASSETS
                             ? async (r) => {
                                 const res = await next(r);
@@ -247,10 +327,7 @@ export async function withAgentEdge(request, env, next, opts = {}) {
     const accept = request.headers.get('Accept');
     if ([301, 307, 308].includes(res.status) &&
         !url.pathname.endsWith('/') &&
-        res.headers.has('Location') &&
-        accept &&
-        /^\s*text\/markdown\b/i.test(accept) &&
-        !/;\s*q=0(?:\.0+)?\b/i.test(accept.split(',')[0] ?? '')) {
+        res.headers.has('Location')) {
         let nextUrl = null;
         try {
             nextUrl = new URL(res.headers.get('Location'), url);
@@ -262,10 +339,20 @@ export async function withAgentEdge(request, env, next, opts = {}) {
             nextUrl.origin === url.origin &&
             nextUrl.pathname === url.pathname + '/' &&
             nextUrl.search === url.search &&
-            !/^\/(?:api|admin|auth|account|app)(?:\/|$)/i.test(nextUrl.pathname)) {
-            void res.body?.cancel().catch(() => { });
-            res = await next(new Request(nextUrl.href, { method: request.method, headers: request.headers }));
-            targetUrl = nextUrl.href;
+            !isProtectedPath(nextUrl.pathname)) {
+            if (wantsMarkdown(accept)) {
+                void res.body?.cancel().catch(() => { });
+                const headers = new Headers(request.headers);
+                headers.set('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8');
+                headers.delete('If-None-Match');
+                headers.delete('If-Modified-Since');
+                headers.delete('Range');
+                res = await next(new Request(nextUrl.href, { method: request.method, headers, redirect: 'manual' }));
+                targetUrl = nextUrl.href;
+            }
+            else {
+                res = withVaryAccept(res);
+            }
         }
     }
     if ((request.method === 'GET' || (request.method === 'HEAD' && url.pathname.endsWith('.md'))) && res.status === 404) {

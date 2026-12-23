@@ -71,7 +71,7 @@ export async function check(domain: string): Promise<Check> {
     const bare = domain.replace(/^www\./, "");
     const load = async (href: string) => {
       const { res } = await get(href, "*/*", any),
-        text = res.status === 200 ? await limitedText(res, 16 << 20) : null;
+        text = res.status === 200 ? await limitedText(res, 4 << 20) : null;
       return text === null ? null : parseSitemap(text, bare, 50_000);
     };
     const root = await load("https://" + domain + "/sitemap.xml");
@@ -106,7 +106,7 @@ export async function icon(host: string) {
   else void home.res.body?.cancel().catch(() => {});
   for (const { href } of [...found.sort((a, b) => a.rank - b.rank).slice(0, 3), { href: "/favicon.ico" }]) {
     try {
-      const { res } = await get(new URL(href, home.url).href, "image/*", () => true);
+      const { res } = await get(new URL(href, home.url).href, "image/*", sameSite(host));
       const body = res.status === 200 && type(res).startsWith("image/") ? await limitedBytes(res, 512 << 10) : null;
       if (body?.length)
         return new Response(body, {

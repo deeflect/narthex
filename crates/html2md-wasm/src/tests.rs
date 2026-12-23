@@ -194,6 +194,19 @@ fn search_links_tool_directory_entries() {
     assert!(search(corpus, "robots", 1).contains("[robots.txt](https://example.com/tools/robots-txt/)"));
 }
 #[test]
+fn search_stopwords_stemming_canonical_and_paren_links() {
+    let corpus = "# App\nCanonical URL: https://app.example/\nSource: https://github.com/org/app\n## Pricing\nFair price for teams.\n## Keyboard shortcut\nFast shortcut key.\n- Calculator (https://app.example/calc)\n## Random blog\nWhat is this anyway?";
+    let p = search(corpus, "pricing", 2);
+    assert!(p.contains("[Pricing](https://app.example/)"), "{p}");
+    assert!(!p.contains("github.com/org/app"), "{p}");
+    let sc = search(corpus, "shortcuts", 2);
+    assert!(sc.contains("Keyboard shortcut"), "{sc}");
+    let sw = search(corpus, "what is pricing", 1);
+    assert!(sw.contains("Pricing"), "{sw}");
+    let paren = search(corpus, "calculator", 1);
+    assert!(paren.contains("[Calculator](https://app.example/calc)"), "{paren}");
+}
+#[test]
 fn icon_links_use_aria_label_or_title() {
     let s = md("<a href='/'><svg></svg></a><a href='/a' aria-label='Home'><svg></svg></a><a href='/b' title='GitHub'><svg></svg></a>");
     assert!(s.contains("[Home](https://test.com/a)"), "{s}");

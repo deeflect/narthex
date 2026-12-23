@@ -11,7 +11,7 @@ interface Props {
 }
 const { sentBack, query = "" } = Astro.props;
 const hosts = fold(sentBack.hosts, 5);
-const mark = (source: string) => (source === "ChatGPT" ? "OpenAI" : source);
+const mark = (source: string) => (source === "ChatGPT" ? "OpenAI" : source === "Copilot" ? "Bing" : source);
 ---
 
 <Panel title="People sent back">

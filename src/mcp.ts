@@ -366,7 +366,7 @@ export async function handleMcp(opts: {
         id,
         result: {
           content: [{ type: 'text', text }],
-          structuredContent: { query, matched: parsed.matched, results: parsed.hits },
+          structuredContent: { query, matched: parsed.matched, results: parsed.matched ? parsed.hits : [] },
         },
       });
     }

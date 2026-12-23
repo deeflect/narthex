@@ -97,6 +97,46 @@ test("counted marker excludes late-added agents from visits change", () => {
   // ShapBot + Shap-User are both Parallel; KeenableBot is Keenable -> 2 families.
   assert.deepEqual(s.counted, { at: "2026-12-22T03:00:00.000Z", agents: 2 });
 
+  // Prefix wildcards exclude Verified:* and sig:* from period-over-period change.
+  const wildAdded = parseAdded("2026-12-22T03:00:00Z Verified:* sig:*");
+  const sw = buildStats({
+    period: "7d",
+    tz: "UTC",
+    end,
+    hours: [],
+    totals: [
+      { host: "example.com", a: "OAI-SearchBot", k: "ai_crawler", n: "100" },
+      { host: "example.com", a: "sig:chatgpt.com", k: "ai_crawler", n: "200" },
+      { host: "example.com", a: "Verified:AI Search", k: "ai_crawler", n: "50" },
+    ],
+    prev: [{ host: "example.com", a: "OAI-SearchBot", k: "ai_crawler", n: "100" }],
+    paths: [],
+    added: wildAdded,
+    registered: ["example.com"],
+    same,
+  });
+  assert.equal(sw.kpis.visits.value, 350);
+  assert.equal(sw.kpis.visits.change, 0);
+
+  // www. and bare hosts merge under the dominant observed host instead of splitting into duplicate rows.
+  const merged = buildSites(
+    [
+      { host: "example.com", a: "OAI-SearchBot", k: "ai_crawler", n: "80" },
+      { host: "www.example.com", a: "ClaudeBot", k: "ai_crawler", n: "20" },
+    ],
+    [
+      { t: sqlTime(end - HOUR), host: "example.com", a: "", k: "", n: "80" },
+      { t: sqlTime(end - HOUR), host: "www.example.com", a: "", k: "", n: "20" },
+    ],
+    end,
+    "7d",
+    ["example.com"],
+    same,
+  );
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].host, "example.com");
+  assert.equal(merged[0].visits, 100);
+
   // Outside the window: counted is null.
   const oldAdded = parseAdded("2026-11-01T00:00:00Z ShapBot");
   const s2 = buildStats({

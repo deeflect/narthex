@@ -694,7 +694,12 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     const corpus = corpusText ?? (await corpusFor(site, url));
     let ranked = '';
     if (corpus && corpus.length <= twoMiB && encoder.encode(corpus).length <= twoMiB) {
-      ranked = rankedLinks(corpus, query, 5) || await relatedPages(site, url, corpus, query, 5);
+      ranked = rankedLinks(corpus, query, 5);
+      if (!ranked) {
+        const linkedOnly = corpus.split('\n').filter((line) => /^\s*(?:[-*]|#+) \[/.test(line)).join('\n');
+        if (linkedOnly) ranked = rankedLinks(linkedOnly, query, 5);
+      }
+      if (!ranked) ranked = await relatedPages(site, url, corpus, query, 5);
     }
     // The path is attacker-controlled: keep Markdown metacharacters inert in the heading.
     const shown = url.pathname.replace(
@@ -815,7 +820,6 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     let origin = await fetch(upstreamReq);
     let targetUrl = request.url;
     if (
-      acceptsMarkdown(accept) &&
       [301, 307, 308].includes(origin.status) &&
       !url.pathname.endsWith('/') &&
       origin.headers.has('Location')
@@ -833,9 +837,21 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
         next.search === url.search &&
         !isProtected(next.pathname, site)
       ) {
-        void origin.body?.cancel().catch(() => {});
-        origin = await fetch(new Request(next.href, upstreamReq));
-        targetUrl = next.href;
+        if (acceptsMarkdown(accept)) {
+          void origin.body?.cancel().catch(() => {});
+          origin = await fetch(
+            new Request(next.href, { method: upstreamReq.method, headers: upstreamReq.headers, redirect: 'manual' }),
+          );
+          targetUrl = next.href;
+        } else {
+          const headers = new Headers(origin.headers);
+          varied(headers);
+          origin = new Response(origin.body, {
+            status: origin.status,
+            statusText: origin.statusText,
+            headers,
+          });
+        }
       }
     }
     if (site.mdSuffix && site.markdown && url.pathname.endsWith('.md') && url.pathname !== '/auth.md' &&

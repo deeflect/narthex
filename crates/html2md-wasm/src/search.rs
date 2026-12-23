@@ -14,15 +14,29 @@ fn link(s: &str) -> Option<(&str, &str, &str)> {
     Some((title, url, desc.trim_start_matches([' ', ':', '-'])))
 }
 fn labelled_link(s: &str) -> Option<(&str, &str, &str)> {
-    let (title, url) = s.split_once(": ")?;
-    if title.is_empty()
-        || title == "URL"
-        || !url.starts_with("https://")
-        || url.contains(char::is_whitespace)
-    {
-        return None;
+    if let Some((title, url)) = s.split_once(": ") {
+        if !title.is_empty()
+            && title != "URL"
+            && title != "Canonical URL"
+            && title != "Source"
+            && url.starts_with("https://")
+            && !url.contains(char::is_whitespace)
+        {
+            return Some((title, url, ""));
+        }
     }
-    Some((title, url, ""))
+    if let Some(body) = s.strip_suffix(')') {
+        if let Some((title, url)) = body.rsplit_once(" (") {
+            let title = title.trim();
+            if !title.is_empty()
+                && url.starts_with("https://")
+                && !url.contains(char::is_whitespace)
+            {
+                return Some((title, url, ""));
+            }
+        }
+    }
+    None
 }
 
 fn entries(corpus: &str) -> Option<Vec<Entry>> {
@@ -46,6 +60,8 @@ fn entries(corpus: &str) -> Option<Vec<Entry>> {
         }
         if let Some(url) = line
             .strip_prefix("- URL: ")
+            .or_else(|| line.strip_prefix("- Canonical URL: "))
+            .or_else(|| line.strip_prefix("Canonical URL: "))
             .or_else(|| line.strip_prefix("Source: "))
             .filter(|s| {
                 s.starts_with("https://") && s.len() <= 512 && !s.contains(char::is_whitespace)
@@ -89,6 +105,99 @@ fn entries(corpus: &str) -> Option<Vec<Entry>> {
 fn terms(s: &str) -> impl Iterator<Item = &str> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
+}
+fn is_stopword(w: &str) -> bool {
+    matches!(
+        w,
+        "a" | "an"
+            | "the"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "been"
+            | "being"
+            | "what"
+            | "where"
+            | "when"
+            | "why"
+            | "who"
+            | "how"
+            | "which"
+            | "that"
+            | "this"
+            | "these"
+            | "those"
+            | "do"
+            | "does"
+            | "did"
+            | "can"
+            | "could"
+            | "will"
+            | "would"
+            | "should"
+            | "to"
+            | "of"
+            | "in"
+            | "on"
+            | "for"
+            | "with"
+            | "at"
+            | "by"
+            | "from"
+            | "as"
+            | "into"
+            | "about"
+            | "and"
+            | "or"
+            | "but"
+            | "if"
+            | "it"
+            | "its"
+            | "we"
+            | "you"
+            | "your"
+            | "my"
+            | "our"
+            | "they"
+            | "their"
+            | "i"
+    )
+}
+fn stem(word: &str) -> String {
+    if !word.is_ascii() || word.len() < 4 {
+        return word.to_string();
+    }
+    if word.len() >= 5 && word.ends_with("ies") {
+        let mut out = word[..word.len() - 3].to_string();
+        out.push('y');
+        return out;
+    }
+    let mut s = word;
+    if s.len() >= 6 && s.ends_with("ing") {
+        s = &s[..s.len() - 3];
+        let b = s.as_bytes();
+        if b.len() >= 3 && b[b.len() - 1] == b[b.len() - 2] {
+            s = &s[..s.len() - 1];
+        }
+    } else if s.len() >= 5 && s.ends_with("ed") {
+        s = &s[..s.len() - 2];
+        let b = s.as_bytes();
+        if b.len() >= 3 && b[b.len() - 1] == b[b.len() - 2] {
+            s = &s[..s.len() - 1];
+        }
+    } else if s.ends_with('s')
+        && !s.ends_with("ss")
+        && !s.ends_with("us")
+        && !s.ends_with("is")
+    {
+        s = &s[..s.len() - 1];
+    }
+    if s.len() >= 4 && s.ends_with('e') && !s.ends_with("ee") {
+        s = &s[..s.len() - 1];
+    }
+    s.to_string()
 }
 fn escape(s: &str) -> String {
     let mut out = String::new();
@@ -167,26 +276,46 @@ pub fn search(corpus: &str, query: &str, limit: usize) -> String {
         return out;
     };
     let phrase = query.trim().to_lowercase();
-    let needles: HashSet<_> = terms(&phrase).take(64).collect();
+    let raw_terms: Vec<&str> = terms(&phrase).take(64).collect();
+    let filtered: HashSet<String> = raw_terms
+        .iter()
+        .copied()
+        .filter(|w| !is_stopword(w))
+        .map(stem)
+        .collect();
+    let needles: HashSet<String> = if filtered.is_empty() {
+        raw_terms.into_iter().map(stem).collect()
+    } else {
+        filtered
+    };
     let mut df = HashMap::new();
     let mut total = 0usize;
     let mut stats = Vec::new();
     for e in &docs {
         let title = e.title.to_lowercase();
         let body = e.body.to_lowercase();
-        let mut freq = HashMap::new();
+        let mut freq: HashMap<String, usize> = HashMap::new();
         let mut len = 0;
-        for token in terms(&title).chain(terms(&body)) {
+        let mut title_hits = 0usize;
+        for token in terms(&title) {
             len += 1;
-            if let Some(&key) = needles.get(token) {
-                *freq.entry(key).or_insert(0usize) += 1;
+            let st = stem(token);
+            if needles.contains(&st) {
+                title_hits += 1;
+                *freq.entry(st).or_insert(0usize) += 1;
+            }
+        }
+        for token in terms(&body) {
+            len += 1;
+            let st = stem(token);
+            if needles.contains(&st) {
+                *freq.entry(st).or_insert(0usize) += 1;
             }
         }
         for token in freq.keys() {
-            *df.entry(*token).or_insert(0usize) += 1;
+            *df.entry(token.clone()).or_insert(0usize) += 1;
         }
         total += len;
-        let title_hits = terms(&title).filter(|t| needles.contains(t)).count();
         let exact = !phrase.is_empty() && (title.contains(&phrase) || body.contains(&phrase));
         stats.push((freq, len, title_hits, exact));
     }
