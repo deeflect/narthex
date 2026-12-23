@@ -9,6 +9,7 @@ const { values } = parseArgs({
     domain: { type: 'string' },
     name: { type: 'string' },
     zone: { type: 'string' },
+    private: { type: 'string', default: '' },
     mcp: { type: 'boolean', default: true },
     ask: { type: 'boolean', default: true },
     poppy: { type: 'boolean', default: true },
@@ -29,6 +30,7 @@ if (values.help || !values.domain) {
       '  --domain <host>      Public hostname to register (required)',
       '  --name <label>       Display name for poppy.json and /agents.md',
       '  --zone <apex>        Cloudflare apex zone for --zone-route (defaults to last 2 labels)',
+      '  --private <paths>    Paths behind Cloudflare Access or a WAF rule, such as /internal,/staff',
       '  --no-mcp             Disable built-in edge /.well-known/mcp server',
       '  --no-ask             Disable NLWeb /.well-known/ask endpoint',
       '  --no-poppy           Disable /.well-known/poppy.json manifest',
@@ -54,6 +56,11 @@ if (!/^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/.test(zone)) {
   throw new Error('Invalid zone: ' + zone);
 }
 
+const privatePaths = values.private.split(',').map((path) => path.trim()).filter(Boolean);
+if (privatePaths.some((path) => !path.startsWith('/'))) {
+  throw new Error('Private paths must start with /: ' + values.private);
+}
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sitesPath = resolve(root, 'src/sites.ts');
 let sitesSrc = readFileSync(sitesPath, 'utf8');
@@ -66,6 +73,7 @@ if (!sitesSrc.includes(`'${host}'`)) {
   if (values.poppy) opts.push('    poppy: true,');
   if (values['agents-md']) opts.push('    agentsMd: true,');
   if (values['auto-llms']) opts.push('    autoLlmsTxt: true,');
+  if (privatePaths.length) opts.push(`    privatePaths: ${JSON.stringify(privatePaths)},`);
   opts.push('    ard: true,');
 
   const overrideEntry = `  '${host}': {\n${opts.join('\n')}\n  },\n`;
@@ -116,6 +124,9 @@ if (existsSync(exampleCf) && !existsSync(configPath)) {
   console.log('Kept existing cloudflare.config.ts');
 }
 
+if (!privatePaths.length) {
+  console.log('\nIs any path behind Cloudflare Access or a WAF rule? Add it to privatePaths in src/sites.ts before you deploy.');
+}
 console.log('\nNext steps (no Rust toolchain needed):');
 console.log('  1. npm test');
 console.log('  2. cf auth login && cf deploy   # or: npx wrangler deploy');
