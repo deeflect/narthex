@@ -478,7 +478,11 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
     const originEtag = res.headers.get('ETag');
     const alreadyDecorated = type === 'text/html' && /^W\/"ae2-html-/i.test(originEtag ?? '');
     if ((type === 'text/html' && !alreadyDecorated) || url.pathname === '/robots.txt')
-      visit(this.env.AGENT_TELEMETRY, url, meta, type === 'text/html');
+      visit(this.env.AGENT_TELEMETRY, url, meta, type === 'text/html', this.env.INDEXNOW_STATE && {
+        store: this.env.INDEXNOW_STATE,
+        host: site.host,
+        waitUntil: (work) => this.ctx.waitUntil(work),
+      });
     const immutable = /(?:^|,)\s*no-transform\s*(?:,|$)/i.test(res.headers.get('Cache-Control') ?? '');
     if (url.pathname === '/robots.txt' && type === 'text/plain' && method === 'GET' && !immutable)
       return robots(res, site);

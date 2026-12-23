@@ -104,27 +104,57 @@ export function emit(
   actor: string,
   detail = '',
   doubles = [0, 0, 0, 0],
+  path = safePath(url.pathname),
 ) {
   if (!dataset) return;
   try {
     dataset.writeDataPoint({
       indexes: [url.hostname],
-      blobs: [url.hostname, kind, actor, safePath(url.pathname), detail],
+      blobs: [url.hostname, kind, actor, path, detail],
       doubles,
     });
   } catch {
     /* Analytics must never interrupt serving. */
   }
 }
+interface Sitemaps {
+  store: Pick<KVNamespace, 'get'>;
+  /** The host the IndexNow snapshot is stored under. */
+  host: string;
+  waitUntil(work: Promise<unknown>): void;
+}
+const bare = (path: string) => path.replace(/\/+$/, '');
+const listed = new Map<string, { until: number; paths: Promise<Map<string, string>> }>();
+/** Paths the site already publishes in its sitemap, from the latest IndexNow snapshot. */
+function publicPaths({ store, host }: Sitemaps) {
+  const hit = listed.get(host);
+  if (hit && hit.until > Date.now()) return hit.paths;
+  const paths = store
+    .get<{ pages?: Record<string, string> }>('v1:' + host, 'json')
+    .then((state) => new Map(Object.keys(state?.pages ?? {}).map((href) => new URL(href).pathname).map((p) => [bare(p), p])))
+    .catch(() => new Map<string, string>());
+  listed.set(host, { until: Date.now() + 3_600_000, paths });
+  return paths;
+}
 export function visit(
   dataset: AnalyticsEngineDataset | undefined,
   url: URL,
   meta: RequestMeta,
   html: boolean,
+  sitemaps?: Sitemaps,
 ) {
   if (!dataset) return;
   const actor = botFamily(meta.ua ?? '');
-  if (actor !== 'OtherBot' && actor !== 'Browser/Unknown') emit(dataset, url, 'ai_crawler', actor);
+  if (actor !== 'OtherBot' && actor !== 'Browser/Unknown') {
+    // A path is only written out when the site itself already lists it in public.
+    if (sitemaps && safePath(url.pathname).includes('[redacted]'))
+      sitemaps.waitUntil(
+        publicPaths(sitemaps).then((paths) =>
+          emit(dataset, url, 'ai_crawler', actor, '', undefined, paths.get(bare(url.pathname))?.slice(0, 240)),
+        ),
+      );
+    else emit(dataset, url, 'ai_crawler', actor);
+  }
   if (html && actor === 'Browser/Unknown') {
     const engine = referral(url, meta.referer);
     if (engine) emit(dataset, url, 'ai_referral', engine);

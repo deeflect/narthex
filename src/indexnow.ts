@@ -204,8 +204,15 @@ export async function runIndexNow(
   const reports: Report[] = [];
   for (const host of new Set(opts.hosts ?? registered)) {
     const site = siteFor(host);
-    if (!site?.indexNowKey || !site.sitemap) continue;
+    if (!site?.sitemap) continue;
     try {
+      if (!site.indexNowKey) {
+        // Nothing to announce, but the public page list lets the stats name those pages.
+        const { pages, canonical } = await crawl(site);
+        if (!opts.dryRun)
+          await env.INDEXNOW_STATE.put('v1:' + site.host, JSON.stringify({ canonical, pages, pending: {}, sent: {} }));
+        continue;
+      }
       reports.push(await runHost(env.INDEXNOW_STATE, site, opts.dryRun === true));
     } catch (error) {
       reports.push({ host, status: error instanceof Error ? error.message : 'failed' });

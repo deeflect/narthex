@@ -86,3 +86,28 @@ test('search telemetry is bounded and default browsing produces no writes', () =
     ),
   );
 });
+
+test('names a page only when its own sitemap already lists it', async () => {
+  const points = [], work = [];
+  let reads = 0;
+  const dataset = { writeDataPoint: (p) => points.push(p.blobs[3]) };
+  const sitemaps = (host, get) => ({ host, store: { get }, waitUntil: (w) => work.push(w) });
+  const state = { pages: { 'https://example.com/posts/quiet-harbor/': '', 'https://example.com/caf%C3%A9': '' } };
+  const live = sitemaps('example.com', async (key) => (reads++, key === 'v1:example.com' ? state : null));
+  const go = async (path, from) => {
+    visit(dataset, new URL('https://example.com' + path), { ua: 'GPTBot' }, true, from);
+    await Promise.all(work.splice(0));
+    return points.pop();
+  };
+  assert.equal(await go('/posts/quiet-harbor?token=secret', live), '/posts/quiet-harbor/');
+  assert.equal(await go('/café/', live), '/caf%C3%A9');
+  assert.equal(await go('/users/jane-person', live), '/[redacted]/[redacted]');
+  assert.equal(await go('/posts/quiet-harbor/edit', live), '/[redacted]/[redacted]/[redacted]');
+  assert.equal(await go('/pricing', live), '/pricing');
+  assert.equal(reads, 1);
+  // No snapshot, a broken store or no store at all: still counted, never named.
+  assert.equal(await go('/posts/quiet-harbor', sitemaps('none.example', async () => null)), '/[redacted]/[redacted]');
+  assert.equal(await go('/posts/quiet-harbor', sitemaps('down.example', async () => { throw Error('down'); })), '/[redacted]/[redacted]');
+  assert.equal(await go('/posts/quiet-harbor'), '/[redacted]/[redacted]');
+  assert.deepEqual(points, []);
+});
