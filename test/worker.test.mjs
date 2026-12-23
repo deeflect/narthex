@@ -495,3 +495,31 @@ test('edge MCP, NLWeb /ask, poppy.json, /agents.md, and .md canonical Link heade
   assert.equal(twin.headers.get('X-Robots-Tag'), 'noindex');
   assert.match(twin.headers.get('Link') ?? '', /<https:\/\/example\.com\/docs>; rel="canonical"/);
 });
+test('private paths never come back through a .md twin', async () => {
+  const twin = async (path) => (await rpc({ op: 'fallbackFor', url: base + path, accept: md })).json();
+  assert.equal((await twin('/public.md')).canonical, base + '/public');
+  for (const path of ['/internal.md', '/internal/report.md', '/INTERNAL.md', '/%69nternal.md', '//internal.md', '/x/../internal.md'])
+    assert.deepEqual(await twin(path), {}, path);
+  // A public address that redirects to a private page.
+  for (const path of ['/internal', '/admin'])
+    assert.equal((await wrap({ url: base + path, meta: { mdSuffix: '/old.md' } })).status, 404, path);
+  const plain = await wrap({ url: base + '/internal' });
+  assert.match(plain.headers.get('Content-Type'), /^text\/html/);
+  assert.equal(plain.headers.get('X-Agent-Edge'), null);
+});
+test('MCP read_page refuses private paths', async () => {
+  const worker = await mf.getWorker('agent-edge');
+  const read = async (path) =>
+    (
+      await (
+        await worker.fetch(base + '/.well-known/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_page', arguments: { path } } }),
+        })
+      ).json()
+    ).result;
+  assert.ok(!(await read('/docs')).isError);
+  for (const path of ['/internal', '/internal/report', '/%69nternal', base + '/INTERNAL/x', '/docs/../internal'])
+    assert.equal((await read(path)).isError, true, path);
+});

@@ -24,6 +24,8 @@ export interface Site {
   mdSuffix?: boolean;
   mdDirectoryIndex?: boolean;
   publicOnly?: boolean;
+  /** Paths behind Cloudflare Access or a WAF rule. Narthex reads pages straight from the origin, past both. */
+  privatePaths?: string[];
   autoLlmsTxt?: boolean;
   entityGroup?: 'example';
   indexNowKey?: string;
@@ -55,6 +57,7 @@ const overrides: Record<string, Partial<Site>> = {
     name: 'Example',
     entityGroup: 'example',
     indexNowKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+    privatePaths: ['/internal'],
     edgeMcp: true,
     ask: true,
     poppy: true,

@@ -19,7 +19,7 @@ Prebuilt `src/wasm/html2md_wasm.wasm` is bundled in `deeflect/narthex`. Do not i
    ```sh
    npm run init -- --domain <domain> --name "<Site Name>" --zone-route
    ```
-   Omit `--zone-route` if connecting an existing Cloudflare Worker via Service Binding (`client/agent-edge.ts` + `AGENT_EDGE` binding). Pass `--auto-llms` if the site has no `/llms.txt`.
+   Omit `--zone-route` if connecting an existing Cloudflare Worker via Service Binding (`client/agent-edge.ts` + `AGENT_EDGE` binding). Pass `--auto-llms` if the site has no `/llms.txt`. Ask whether any path sits behind Cloudflare Access or a WAF rule, and pass those as `--private /internal,/staff`: Narthex reads pages past both.
 3. Verify locally:
    ```sh
    npm test

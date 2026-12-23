@@ -54,7 +54,7 @@ const staticAssetExt =
   /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|json|xml|rss|atom|webmanifest|ics)$/i;
 const protectedSegment = /^(?:api|admin|auth|account|app)$/i;
 // Origins may fold case, merge slashes, read \ as /, decode %XX or resolve dot segments, so match the path they would route.
-function isProtected(pathname: string) {
+function routed(pathname: string) {
   // Decode ASCII escapes one by one: a malformed %XX elsewhere must not hide a %61pi prefix.
   const decoded = pathname.replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
   const stack: string[] = [];
@@ -62,7 +62,16 @@ function isProtected(pathname: string) {
     if (seg === '..') stack.pop();
     else if (seg && seg !== '.') stack.push(seg);
   }
-  return protectedSegment.test(stack[0] ?? '');
+  return stack;
+}
+function isProtected(pathname: string, site: Site) {
+  const stack = routed(pathname);
+  if (protectedSegment.test(stack[0] ?? '')) return true;
+  // A plain prefix, so /internal also covers /internal.md and everything below it.
+  const path = '/' + stack.join('/').toLowerCase();
+  return !!site.privatePaths?.some((entry) =>
+    path.startsWith('/' + routed(new URL(entry, 'https://' + site.host).pathname).join('/').toLowerCase()),
+  );
 }
 
 function mime(res: Response) {
@@ -172,7 +181,7 @@ async function relatedPages(site: Site, url: URL, corpus: string, query: string,
 function mdAlternatePath(pathname: string, site: Site): string | null {
   if (pathname === '/') return '/index.md';
   // A leading // would make the alternate a protocol-relative link to another host.
-  if (pathname.startsWith('//') || pathname.startsWith('/.well-known/') || isProtected(pathname)) return null;
+  if (pathname.startsWith('//') || pathname.startsWith('/.well-known/') || isProtected(pathname, site)) return null;
   const trimmed = pathname.replace(/\/+$/, '');
   if (!trimmed || trimmed.endsWith('.md')) return null;
   if (/\.[a-z0-9]{2,5}$/i.test(trimmed) && !/\.html?$/i.test(trimmed)) return null;
@@ -359,7 +368,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       site,
       method,
       bodyText,
-      isProtected,
+      isProtected: (pathname) => isProtected(pathname, site),
       sameSite: (hostname) => siteFor(hostname) === site,
       getCorpus: async () => corpusText ?? (await corpusFor(site, url)),
       fetchHtml: async (target) => {
@@ -387,7 +396,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
               next.username ||
               next.password ||
               siteFor(next.hostname) !== site ||
-              isProtected(next.pathname) ||
+              isProtected(next.pathname, site) ||
               next.pathname.startsWith('/.well-known/')
             )
               return { error: 'Redirect left the public site boundary.' };
@@ -472,8 +481,13 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
   ): Promise<Response> {
     const url = new URL(reqUrl),
       site = siteFor(url.hostname);
+    // A public .md address can redirect to a page that Cloudflare Access would have stopped.
+    if (site && meta.mdSuffix && isProtected(url.pathname, site)) {
+      void res.body?.cancel().catch(() => {});
+      return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+    }
     // Binding callers reach here for every page; protected paths go back byte-identical.
-    if (!site || res.status !== 200 || !['GET', 'HEAD'].includes(method) || isProtected(url.pathname)) return res;
+    if (!site || res.status !== 200 || !['GET', 'HEAD'].includes(method) || isProtected(url.pathname, site)) return res;
     const type = mime(res);
     const originEtag = res.headers.get('ETag');
     const alreadyDecorated = type === 'text/html' && /^W\/"ae2-html-/i.test(originEtag ?? '');
@@ -648,14 +662,14 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       site = siteFor(url.hostname);
     if (!site) return {};
     if (site.autoLlmsTxt && url.pathname === '/llms.txt') return { auto: true };
-    if (isProtected(url.pathname) || url.pathname.startsWith('/.well-known/')) return {};
+    if (isProtected(url.pathname, site) || url.pathname.startsWith('/.well-known/')) return {};
     const page = url.pathname.replace(/\/index\.md$/, '/').replace(/\.md$/, '');
     const suffix =
       site.markdown &&
       site.mdSuffix !== false &&
       url.pathname.endsWith('.md') &&
       url.pathname !== '/.md' &&
-      !isProtected(page);
+      !isProtected(page, site);
     const recover = site.search && (suffix || acceptsMarkdown(accept));
     if (!suffix) return { recover };
     url.pathname = page;
@@ -665,7 +679,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
   async notFound(reqUrl: string, corpusText: string | null, meta: RequestMeta = {}) {
     const url = new URL(reqUrl),
       site = siteFor(url.hostname);
-    if (!site?.search || isProtected(url.pathname)) return null;
+    if (!site?.search || isProtected(url.pathname, site)) return null;
     let slug = url.pathname;
     try {
       slug = decodeURIComponent(slug);
@@ -771,7 +785,7 @@ export default class AgentEdge extends WorkerEntrypoint<Env> {
       );
     }
     if (!['GET', 'HEAD'].includes(request.method)) return fetch(request);
-    if (isProtected(url.pathname)) return fetch(request);
+    if (isProtected(url.pathname, site)) return fetch(request);
     if ((site.publicOnly || url.pathname === '/index.md') &&
         (request.headers.has('Cookie') || request.headers.has('Authorization')))
       return fetch(request);
