@@ -56,6 +56,7 @@ const show = weight ? megabytes : count;
 const short = (n: number) => (weight ? `${count(n / 1e6)}` : n < 1000 ? String(n) : `${n / 1000}K`);
 
 const at = buckets.map((b) => clock(b.t, tz));
+const spans = at.map((c) => span(c, hours));
 const labels = at.flatMap((c, i) => {
   if (hours === 1) return c.hour % 4 === 0 ? [{ i, text: `${String(c.hour).padStart(2, "0")}:00` }] : [];
   if (hours < 24) return c.hour === 0 ? [{ i, text: `${c.weekday} ${c.day}` }] : [];
@@ -63,9 +64,9 @@ const labels = at.flatMap((c, i) => {
 });
 const from = counted && measure === "visits" ? buckets.filter((b) => b.t <= counted.at).length : 0;
 const share = (i: number) => `${((i * 100) / buckets.length).toFixed(2)}%`;
-const tip = (b: Bucket) =>
+const tip = (b: Bucket, i: number) =>
   JSON.stringify({
-    title: span(b.t, hours, tz),
+    title: spans[i],
     rows: chart.parts.map((p) => ({ label: p.label, value: show(p.of(b)), key: p.key })),
   } satisfies Tip);
 ---
@@ -81,11 +82,11 @@ const tip = (b: Bucket) =>
         </div>
       ))}
       <div class="columns">
-        {buckets.map((b) => (
-          <div class="column" role="img" aria-label={`${span(b.t, hours, tz)}: ${show(height(b))}`} data-tip={tip(b)}>
+        {buckets.map((b, i) => (
+          <div class="column" role="img" aria-label={`${spans[i]}: ${show(height(b))}`} data-tip={tip(b, i)}>
             <div class:list={["stack", { weight }]} style={`height:${((height(b) / top) * 100).toFixed(2)}%`}>
               {chart.parts.map((p) => (
-                <span data-key={p.key} style={`height:${((p.of(b) / Math.max(1, height(b))) * 100).toFixed(2)}%`} />
+                <span data-key={p.key} style={`height:${Math.min(100, (p.of(b) / Math.max(1, height(b))) * 100).toFixed(2)}%`} />
               ))}
             </div>
           </div>

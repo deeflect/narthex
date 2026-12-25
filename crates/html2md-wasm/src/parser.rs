@@ -90,19 +90,44 @@ impl Node<'_> {
 }
 
 fn tag_end(s: &str) -> Option<usize> {
-    let mut quote = 0;
+    enum State {
+        Name,
+        Equals,
+        Unquoted,
+        Quoted(u8),
+    }
+    let mut state = State::Name;
     for (i, b) in s.bytes().enumerate() {
-        if quote != 0 {
-            if b == quote {
-                quote = 0;
-            }
-        } else if matches!(b, b'\'' | b'"') {
-            quote = b;
-        } else if b == b'>' {
-            return Some(i);
-        }
+        state = match (state, b) {
+            (State::Quoted(q), _) if b == q => State::Name,
+            (State::Quoted(q), _) => State::Quoted(q),
+            (_, b'>') => return Some(i),
+            (State::Name, b'=') => State::Equals,
+            (State::Equals, b'\'' | b'"') => State::Quoted(b),
+            (State::Unquoted, _) if b.is_ascii_whitespace() => State::Name,
+            (State::Equals, _) if !b.is_ascii_whitespace() => State::Unquoted,
+            (state, _) => state,
+        };
     }
     None
+}
+
+/// Returns what follows the `</name>` ending a raw-text element.
+fn after_raw_text<'a>(mut s: &'a str, name: &str) -> &'a str {
+    while let Some((_, tail)) = s.split_once("</") {
+        if tail
+            .get(..name.len())
+            .is_some_and(|v| v.eq_ignore_ascii_case(name))
+            && tail
+                .as_bytes()
+                .get(name.len())
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+        {
+            return tail.split_once('>').map_or("", |(_, r)| r);
+        }
+        s = tail;
+    }
+    ""
 }
 
 fn attributes(mut s: &str) -> Vec<(&str, &str)> {
@@ -218,22 +243,7 @@ pub fn parse(html: &str) -> Option<Vec<Node<'_>>> {
         }
         // Raw-text bodies can contain arbitrary apparent tags, including ancestor closes.
         if matches!(name.as_str(), "script" | "style" | "iframe" | "noscript") {
-            let mut rest = s;
-            s = "";
-            while let Some((_, tail)) = rest.split_once("</") {
-                if tail
-                    .get(..name.len())
-                    .is_some_and(|v| v.eq_ignore_ascii_case(&name))
-                    && tail
-                        .as_bytes()
-                        .get(name.len())
-                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
-                {
-                    s = tail.split_once('>').map_or("", |(_, r)| r);
-                    break;
-                }
-                rest = tail;
-            }
+            s = after_raw_text(s, &name);
             continue;
         }
         let self_closing = token.trim_end().ends_with('/');
@@ -252,6 +262,10 @@ pub fn parse(html: &str) -> Option<Vec<Node<'_>>> {
                     s = after.split_once("-->").map_or("", |(_, tail)| tail);
                     continue;
                 }
+                if let Some(after) = s.strip_prefix("<![CDATA[") {
+                    s = after.split_once("]]>").map_or("", |(_, tail)| tail);
+                    continue;
+                }
                 let Some(te) = tag_end(&s[1..]).map(|i| i + 1) else {
                     s = "";
                     break;
@@ -263,12 +277,18 @@ pub fn parse(html: &str) -> Option<Vec<Node<'_>>> {
                 let tn = body
                     .find(|c: char| c.is_ascii_whitespace() || c == '/')
                     .unwrap_or(body.len());
-                if body[..tn].eq_ignore_ascii_case("svg") {
+                let tag = &body[..tn];
+                let opens = !is_close && !t.trim_end().ends_with('/');
+                if tag.eq_ignore_ascii_case("svg") {
                     if is_close {
                         depth -= 1;
-                    } else if !t.trim_end().ends_with('/') {
+                    } else if opens {
                         depth += 1;
                     }
+                } else if opens
+                    && (tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style"))
+                {
+                    s = after_raw_text(s, tag);
                 }
             }
             continue;
@@ -278,10 +298,24 @@ pub fn parse(html: &str) -> Option<Vec<Node<'_>>> {
             (top, name.as_str()),
             ("p", "p" | "div" | "ul" | "ol" | "section")
                 | ("li", "li")
-                | ("tr", "tr")
-                | ("td" | "th", "td" | "th")
         ) {
             stack.pop();
+        }
+        // Omitted end tags: a new cell, row or section closes its open peers in the same table.
+        let closes: &[&str] = match name.as_str() {
+            "td" | "th" => &["td", "th"],
+            "tr" => &["td", "th", "tr"],
+            "thead" | "tbody" | "tfoot" => &["td", "th", "tr", "thead", "tbody", "tfoot"],
+            _ => &[],
+        };
+        if !closes.is_empty() {
+            let table = stack.iter().rposition(|p| p.0 == "table").unwrap_or(0);
+            if let Some(i) = stack[table..]
+                .iter()
+                .position(|p| closes.contains(&p.0.as_str()))
+            {
+                stack.truncate(table + i);
+            }
         }
         let mut id = None;
         if let Some(p) = stack.last().and_then(|pair| pair.1) {

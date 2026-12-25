@@ -38,6 +38,10 @@ export class Auth extends DurableObject<{ SETUP_CODE?: string }> {
       CREATE TABLE IF NOT EXISTS session (hash TEXT PRIMARY KEY, passkey TEXT NOT NULL, name TEXT NOT NULL, device TEXT NOT NULL, seen INTEGER NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS challenge (value TEXT PRIMARY KEY, kind TEXT NOT NULL, code TEXT, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS used_code (hash TEXT PRIMARY KEY);
+      CREATE INDEX IF NOT EXISTS challenge_expires ON challenge(expires);
+      CREATE INDEX IF NOT EXISTS challenge_kind_expires ON challenge(kind, expires);
+      CREATE INDEX IF NOT EXISTS session_expires ON session(expires);
+      CREATE INDEX IF NOT EXISTS session_passkey ON session(passkey);
     `);
   }
   private all<T extends Row>(query: string, ...args: SqlStorageValue[]) {
@@ -46,10 +50,13 @@ export class Auth extends DurableObject<{ SETUP_CODE?: string }> {
   private passkeys() {
     return Number(this.all("SELECT COUNT(*) AS n FROM passkey")[0].n);
   }
+  private live(hash: string | null) {
+    return this.all("SELECT hash FROM session WHERE hash = ? AND expires > ?", hash, Date.now()).length > 0;
+  }
   private remember(value: string, kind: "in" | "new", code: string | null = null) {
     this.sql.exec("DELETE FROM challenge WHERE expires < ?", Date.now());
-    // Signed-out callers can ask for challenges, so keep only the newest thousand.
-    this.sql.exec("DELETE FROM challenge WHERE value NOT IN (SELECT value FROM challenge ORDER BY expires DESC LIMIT 999)");
+    // Signed-out callers can ask for challenges, so keep only the newest thousand of each kind.
+    this.sql.exec("DELETE FROM challenge WHERE rowid IN (SELECT rowid FROM challenge WHERE kind = ? ORDER BY expires DESC LIMIT -1 OFFSET 999)", kind);
     this.sql.exec("INSERT INTO challenge VALUES (?, ?, ?, ?)", value, kind, code, Date.now() + 5 * minute);
   }
   /** Removes the challenge the browser signed before anything is checked, so it can never be tried twice. */
@@ -67,23 +74,32 @@ export class Auth extends DurableObject<{ SETUP_CODE?: string }> {
       return null;
     }
   }
-  private async open(passkey: string, site: Site): Promise<SignedIn> {
+  /** Fails when the passkey was removed in the meantime. */
+  private async open(passkey: string, site: Site): Promise<SignedIn | Failed> {
     const token = hex(crypto.getRandomValues(new Uint8Array(32)).buffer),
       hash = await sha256(token),
       now = Date.now();
     this.sql.exec("DELETE FROM session WHERE expires < ?", now);
-    this.sql.exec("INSERT INTO session VALUES (?, ?, ?, ?, ?, ?)", hash, passkey, site.name, site.device, now, now + sessionDays * day);
-    return { token };
+    const made = this.all(
+      "INSERT INTO session SELECT ?, id, ?, ?, ?, ? FROM passkey WHERE id = ? RETURNING hash",
+      hash,
+      site.name,
+      site.device,
+      now,
+      now + sessionDays * day,
+      passkey,
+    );
+    return made.length ? { token } : { error: "unknown_passkey" };
   }
   /** SETUP_CODE is "<sha256 of the code>.<expiry in ms>", written by `npm run setup-code`. */
   private async codeHash(code: unknown) {
-    const [want, until] = (this.env.SETUP_CODE ?? "").split(".");
-    if (typeof code !== "string" || !want || !(Number(until) > Date.now())) return null;
+    if (typeof code !== "string") return null;
     const hash = await sha256(code.toUpperCase().replace(/[^A-Z0-9]/g, ""));
-    return hash === want && !this.used(hash) ? hash : null;
+    return this.opens(hash) ? hash : null;
   }
-  private used(hash: string) {
-    return this.all("SELECT hash FROM used_code WHERE hash = ?", hash).length > 0;
+  private opens(hash: string) {
+    const [want, until] = (this.env.SETUP_CODE ?? "").split(".");
+    return hash === want && Number(until) > Date.now() && !this.all("SELECT hash FROM used_code WHERE hash = ?", hash).length;
   }
 
   async state(token: string | null): Promise<Session["state"]> {
@@ -126,8 +142,13 @@ export class Auth extends DurableObject<{ SETUP_CODE?: string }> {
         },
       });
       if (!verified) return { error: "failed" };
-      const live = this.all("UPDATE passkey SET counter = ?, used = ? WHERE id = ? RETURNING id", authenticationInfo.newCounter, Date.now(), row.id);
       // It may have been removed while the signature was being checked.
+      const live = this.all(
+        "UPDATE passkey SET counter = MAX(counter, ?), used = ? WHERE id = ? RETURNING id",
+        authenticationInfo.newCounter,
+        Date.now(),
+        row.id,
+      );
       return live.length ? await this.open(row.id, site) : { error: "unknown_passkey" };
     } catch {
       return { error: "failed" };
@@ -154,8 +175,8 @@ export class Auth extends DurableObject<{ SETUP_CODE?: string }> {
   async register(token: string | null, response: RegistrationResponseJSON, name: unknown, site: Site): Promise<SignedIn | Failed> {
     const asked = this.take(response, "new");
     if (!asked) return { error: "expired" };
-    const inside = (await this.state(token)) === "in";
-    if (!asked.code && !inside) return { error: "signed_out" };
+    const hash = token ? await sha256(token) : null;
+    if (!asked.code && !this.live(hash)) return { error: "signed_out" };
     try {
       const { verified, registrationInfo } = await verifyRegistrationResponse({
         response,
@@ -166,23 +187,25 @@ export class Auth extends DurableObject<{ SETUP_CODE?: string }> {
       });
       if (!verified) return { error: "failed" };
       const { id, publicKey, counter, transports } = registrationInfo.credential;
-      // No await between these: a code opens the door once.
-      if (asked.code) {
-        if (this.used(asked.code)) return { error: "bad_code" };
-        this.sql.exec("INSERT INTO used_code VALUES (?)", asked.code);
-      }
-      this.sql.exec(
-        "INSERT INTO passkey VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        id,
-        publicKey.slice().buffer,
-        counter,
-        JSON.stringify(transports ?? []),
-        label(name) || site.name,
-        site.device,
-        Date.now(),
-        Date.now(),
-      );
-      return inside && token ? { token } : await this.open(id, site);
+      // Checked again, and no await until the passkey is saved: a code opens the door once.
+      const live = this.live(hash);
+      if (asked.code && !this.opens(asked.code)) return { error: "bad_code" };
+      if (!asked.code && !live) return { error: "signed_out" };
+      this.ctx.storage.transactionSync(() => {
+        if (asked.code) this.sql.exec("INSERT INTO used_code VALUES (?)", asked.code);
+        this.sql.exec(
+          "INSERT INTO passkey VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          id,
+          publicKey.slice().buffer,
+          counter,
+          JSON.stringify(transports ?? []),
+          label(name) || site.name,
+          site.device,
+          Date.now(),
+          Date.now(),
+        );
+      });
+      return live && token ? { token } : await this.open(id, site);
     } catch {
       return { error: "failed" };
     }
@@ -190,15 +213,23 @@ export class Auth extends DurableObject<{ SETUP_CODE?: string }> {
   async logout(token: string | null) {
     if (token) this.sql.exec("DELETE FROM session WHERE hash = ?", await sha256(token));
   }
-  async remove(id: unknown): Promise<Failed | null> {
-    if (typeof id !== "string" || !this.all("SELECT id FROM passkey WHERE id = ?", id).length) return { error: "not_found" };
-    if (this.passkeys() < 2) return { error: "last_passkey" };
-    this.sql.exec("DELETE FROM passkey WHERE id = ?", id);
-    this.sql.exec("DELETE FROM session WHERE passkey = ?", id);
-    return null;
+  async remove(token: string, id: unknown): Promise<Failed | null> {
+    const hash = await sha256(token);
+    return this.ctx.storage.transactionSync((): Failed | null => {
+      if (!this.live(hash)) return { error: "signed_out" };
+      if (typeof id !== "string" || !this.all("SELECT id FROM passkey WHERE id = ?", id).length) return { error: "not_found" };
+      if (this.passkeys() < 2) return { error: "last_passkey" };
+      this.sql.exec("DELETE FROM passkey WHERE id = ?", id);
+      this.sql.exec("DELETE FROM session WHERE passkey = ?", id);
+      return null;
+    });
   }
-  async clearOthers(token: string) {
-    this.sql.exec("DELETE FROM session WHERE hash != ?", await sha256(token));
+  async clearOthers(token: string): Promise<Failed | null> {
+    const hash = await sha256(token);
+    // No await from here on: the session may have ended while the token was hashed.
+    if (!this.live(hash)) return { error: "signed_out" };
+    this.sql.exec("DELETE FROM session WHERE hash != ?", hash);
+    return null;
   }
   async settings(token: string): Promise<Omit<Settings, "token">> {
     const hash = await sha256(token),

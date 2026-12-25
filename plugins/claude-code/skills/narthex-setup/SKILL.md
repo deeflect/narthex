@@ -15,19 +15,19 @@ Prebuilt `src/wasm/html2md_wasm.wasm` is bundled in `deeflect/narthex`. Do not i
    cd narthex
    npm ci
    ```
-2. Register the domain and generate `cloudflare.config.ts`:
+2. Copy `wrangler.example.jsonc` and register the domain:
    ```sh
+   cp wrangler.example.jsonc wrangler.jsonc
    npm run init -- --domain <domain> --name "<Site Name>" --zone-route
    ```
-   Omit `--zone-route` if connecting an existing Cloudflare Worker via Service Binding (`client/agent-edge.ts` + `AGENT_EDGE` binding). Pass `--auto-llms` if the site has no `/llms.txt`. Ask whether any path sits behind Cloudflare Access or a WAF rule, and pass those as `--private /internal,/staff`: Narthex reads pages past both.
+   Omit `--zone-route` if connecting an existing Cloudflare Worker via Service Binding (`client/agent-edge.ts` + `AGENT_EDGE` binding). Pass `--auto-llms` if the site has no `/llms.txt`.
 3. Verify locally:
    ```sh
    npm test
    ```
 4. Deploy to Cloudflare Workers (`$0/zone`):
    ```sh
-   cf auth login
-   cf deploy
+   npx wrangler deploy
    ```
 5. Verify live endpoints and agent-readiness score:
    ```sh

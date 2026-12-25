@@ -3,6 +3,8 @@ import type { Period } from "./api";
 /** Every address in one place. */
 export const links = {
   overview: "/",
+  /** The door with one agent picked. `query` keeps the period. */
+  agent: (name: string, query = "") => `/?${new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(query)), agent: name })}`,
   sites: "/sites",
   site: (host: string) => `/sites/${host}`,
   add: "/sites/new",

@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const only = process.argv[2];
 // A local test build must never reach Cloudflare.
 const { ANALYTICS_URL: _, ...env } = process.env;
-const cf = (args, options) => spawnSync("npx", ["cf", ...args], { cwd: root, env, encoding: "utf8", ...options });
+const cf = (args, options) => spawnSync(join(root, "node_modules", ".bin", "cf"), args, { cwd: root, env, encoding: "utf8", ...options });
 
 function makeCode() {
   const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -24,11 +24,8 @@ function makeCode() {
 }
 /** Reads Account Analytics on this one account and nothing else. */
 async function makeToken() {
-  const cfg = readFileSync(join(root, "cloudflare.config.ts"), "utf8");
-  const account = cfg.match(/const account = "([0-9a-f]{32})"/)?.[1];
-  if (!account) throw new Error("Put your 32-character Cloudflare account ID in cloudflare.config.ts first");
-  const address = cfg.match(/const address = "([^"]+)"/)?.[1];
-  if (!address || address === "narthex.example.com") throw new Error("Put your own dashboard domain in cloudflare.config.ts first");
+  const account = readFileSync(join(root, "cloudflare.config.ts"), "utf8").match(/const account = "([0-9a-f]{32})"/)?.[1];
+  if (!account) throw new Error("Put your account ID in cloudflare.config.ts first");
   const policies = [
     { effect: "allow", resources: { [`com.cloudflare.api.account.${account}`]: "*" }, permission_groups: [{ id: "b89a480218d04ceb98b4fe57ca29dc1f" }] },
   ];

@@ -8,7 +8,7 @@ const { smaller } = Astro.props;
 ---
 
 <span class="scale" aria-hidden="true">
-  <span style={`width:${Math.max(1, 100 - smaller).toFixed(1)}%`}></span>
+  <span style={`width:${Math.min(100, Math.max(1, 100 - smaller)).toFixed(1)}%`}></span>
 </span>
 
 <style>

@@ -10,12 +10,20 @@ const entities = {
   },
 };
 
-export function entityScript(group: Site['entityGroup']) {
-  if (!group) return '';
-  const json = JSON.stringify({ '@context': 'https://schema.org', ...entities[group] });
-  return (
+const scripts = Object.fromEntries(
+  Object.entries(entities).map(([group, entity]) => [
+    group,
     '<script type="application/ld+json" data-agent-edge="entity">' +
-    json.replaceAll('<', '\\u003c') +
-    '</script>'
-  );
+      JSON.stringify({ '@context': 'https://schema.org', ...entity }).replaceAll('<', '\\u003c') +
+      '</script>',
+  ]),
+);
+const entityIds: Record<keyof typeof entities, string> = {
+  example: 'https://example.com/#org',
+};
+export function entityId(group: Site['entityGroup']) {
+  return group ? entityIds[group] : '';
+}
+export function entityScript(group: Site['entityGroup']) {
+  return group ? scripts[group] : '';
 }

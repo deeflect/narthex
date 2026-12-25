@@ -34,7 +34,9 @@ const most = Math.max(1, ...rows.map((r) => r.n));
             {r.agent && (
               <>
                 <AgentMark name={r.agent} size={16} />
-                <span>{r.agent}</span>
+                <span class="label" title={r.agent}>
+                  {r.agent}
+                </span>
               </>
             )}
             {r.host && <SiteName host={r.host} path={r.path} />}
@@ -86,6 +88,7 @@ const most = Math.max(1, ...rows.map((r) => r.n));
     min-width: 0;
     flex-shrink: 0;
   }
+  .label,
   .path {
     overflow: hidden;
     text-overflow: ellipsis;

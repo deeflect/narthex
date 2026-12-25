@@ -1,9 +1,11 @@
 import { mediaWeights } from './accept';
+import { isWellKnown } from '../client/agent-edge.ts';
 import type { Site } from './sites';
-import { convert, rank } from './wasm/engine';
+import { convert } from './wasm/engine';
 
 export const mcpPath = '/.well-known/mcp';
 export const askPath = '/.well-known/ask';
+export const askLimit = 5;
 
 const jsonType = 'application/json; charset=utf-8';
 const mdType = 'text/markdown; charset=utf-8';
@@ -129,7 +131,8 @@ export async function handleAsk(opts: {
   method: string;
   accept: string | null;
   bodyText: string | null;
-  getCorpus: () => Promise<string | null>;
+  /** Ranked Markdown, or null when the corpus is unavailable. */
+  rank: (query: string, limit: number) => Promise<string | null>;
   onAsk: (query: string) => void;
 }): Promise<Response> {
   if (opts.method === 'OPTIONS') return new Response(null, { status: 204, headers: baseHeaders });
@@ -185,14 +188,13 @@ export async function handleAsk(opts: {
     return new Response(opts.method === 'HEAD' ? null : err, { status: 400, headers });
   }
   opts.onAsk(query);
-  const corpus = await opts.getCorpus();
-  if (!corpus?.trim()) {
+  const rankedMd = await opts.rank(query, askLimit);
+  if (rankedMd === null) {
     const err = wantJson
       ? JSON.stringify({ error: 'The site corpus is temporarily unavailable.' })
       : 'The site corpus is temporarily unavailable.\n';
     return new Response(opts.method === 'HEAD' ? null : err, { status: 503, headers });
   }
-  const rankedMd = rank(corpus, query, 5);
   const origin = 'https://' + opts.site.host;
   const { matched, hits } = parseRanked(rankedMd, origin);
   const answerMd = formatAnswerMd(query, matched, hits, opts.site.host);
@@ -265,22 +267,14 @@ function rpcJson(payload: unknown, status = 200) {
   });
 }
 
-export interface ReadPageResult {
-  ok: true;
-  url: string;
-  title: string;
-  description: string;
-  tokens: number;
-  markdown: string;
-}
-
 export async function handleMcp(opts: {
   site: Site;
   method: string;
   bodyText: string | null;
   isProtected: (pathname: string) => boolean;
   sameSite: (hostname: string) => boolean;
-  getCorpus: () => Promise<string | null>;
+  /** Ranked Markdown, or null when the corpus is unavailable. */
+  rank: (query: string, limit: number) => Promise<string | null>;
   fetchHtml: (target: URL) => Promise<{ url: string; bytes: Uint8Array } | { error: string }>;
   onTool: (tool: string, detail?: string) => void;
   onFeedback: (message: string, path?: string) => void;
@@ -352,14 +346,13 @@ export async function handleMcp(opts: {
       const rawLimit = typeof args.limit === 'number' && Number.isInteger(args.limit) ? args.limit : 5;
       const limit = Math.max(1, Math.min(10, rawLimit));
       opts.onTool('search_site', query);
-      const corpus = await opts.getCorpus();
-      if (!corpus?.trim())
+      const text = await opts.rank(query, limit);
+      if (text === null)
         return rpcJson({
           jsonrpc: '2.0',
           id,
           result: { content: [{ type: 'text', text: 'The site corpus is temporarily unavailable.' }], isError: true },
         });
-      const text = rank(corpus, query, limit);
       const parsed = parseRanked(text, 'https://' + opts.site.host);
       return rpcJson({
         jsonrpc: '2.0',
@@ -382,7 +375,7 @@ export async function handleMcp(opts: {
       const origin = 'https://' + opts.site.host;
       let target: URL;
       try {
-        target = rawPath.startsWith('http://') || rawPath.startsWith('https://')
+        target = /^https?:\/\//i.test(rawPath)
           ? new URL(rawPath)
           : new URL(rawPath.startsWith('/') ? rawPath : '/' + rawPath, origin);
       } catch {
@@ -398,8 +391,9 @@ export async function handleMcp(opts: {
         target.username ||
         target.password ||
         !opts.sameSite(target.hostname) ||
+        target.pathname.startsWith('//') ||
         opts.isProtected(target.pathname) ||
-        target.pathname.startsWith('/.well-known/')
+        isWellKnown(target.pathname)
       ) {
         return rpcJson({
           jsonrpc: '2.0',

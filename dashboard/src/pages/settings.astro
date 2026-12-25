@@ -9,17 +9,18 @@ const token = Astro.locals.token!;
 if (Astro.request.method === "POST") {
   const form = await Astro.request.formData();
   const action = form.get("do");
+  const signedOut = () => new Response(null, { status: 303, headers: { Location: "/sign-in", "Set-Cookie": cookie("") } });
   if (action === "remove-passkey") {
     const id = form.get("id");
-    const failed = await owner().remove(typeof id === "string" ? id : null);
+    const failed = await owner().remove(token, typeof id === "string" ? id : null);
+    if (failed?.error === "signed_out") return signedOut();
     if (failed) return Astro.redirect(`/settings?error=${failed.error}`, 303);
-    if ((await owner().state(token)) !== "in") {
-      return new Response(null, { status: 303, headers: { Location: "/sign-in", "Set-Cookie": cookie("") } });
-    }
+    // That passkey may have been the one this browser signed in with.
+    if ((await owner().state(token)) !== "in") return signedOut();
     return Astro.redirect("/settings?done=passkey-removed", 303);
   }
   if (action === "sign-out-others") {
-    await owner().clearOthers(token);
+    if (await owner().clearOthers(token)) return signedOut();
     return Astro.redirect("/settings?done=signed-out-others", 303);
   }
   return Astro.redirect("/settings?error=bad_request", 303);

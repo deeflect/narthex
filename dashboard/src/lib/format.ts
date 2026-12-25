@@ -26,16 +26,21 @@ export const periodTitle: Record<Period, string> = {
   "30d": "Last 30 days",
 };
 
+const styles = {
+  clock: { weekday: "short", day: "numeric", month: "short", hour: "2-digit", hourCycle: "h23" },
+  day: { day: "numeric", month: "long", year: "numeric" },
+} satisfies Record<string, Intl.DateTimeFormatOptions>;
+const formats = new Map<string, Intl.DateTimeFormat>();
+/** Kept, because making one is slow. */
+function format(style: keyof typeof styles, tz: string) {
+  const key = tz + " " + style;
+  let f = formats.get(key);
+  if (!f) formats.set(key, (f = new Intl.DateTimeFormat("en-GB", { timeZone: tz, ...styles[style] })));
+  return f;
+}
 /** Wall-clock parts of a moment in the owner's time zone. */
 export function clock(iso: string, tz: string) {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date(iso));
+  const parts = format("clock", tz).formatToParts(new Date(iso));
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
   return {
     weekday: get("weekday"),
@@ -46,17 +51,17 @@ export function clock(iso: string, tz: string) {
 }
 const oclock = (hour: number) => `${String(hour % 24).padStart(2, "0")}:00`;
 /** The heading of a hover card: "Mon 21, 12:00 to 16:00". */
-export function span(iso: string, hours: number, tz: string) {
-  const at = clock(iso, tz);
+export function span(at: ReturnType<typeof clock>, hours: number) {
   if (hours >= 24) return `${at.weekday} ${at.day} ${at.month}`;
   return `${at.weekday} ${at.day}, ${oclock(at.hour)} to ${oclock(at.hour + hours)}`;
 }
 export const every = (hours: number) =>
   hours === 1 ? "every hour" : hours === 24 ? "per day" : hours < 24 ? `every ${hours} hours` : `every ${hours / 24} days`;
-/** "Used today", "Active 19 December". */
+/** "Used today", "Active 19 December", and the year when it is another one. */
 export function when(iso: string, now: string, tz: string) {
-  const day = (at: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "long" }).format(new Date(at));
-  return day(iso) === day(now) ? "today" : day(iso);
+  const [day, today] = [iso, now].map((at) => format("day", tz).format(new Date(at)));
+  const year = today.slice(-5);
+  return day === today ? "today" : day.endsWith(year) ? day.slice(0, -5) : day;
 }
 
 export interface Tip {

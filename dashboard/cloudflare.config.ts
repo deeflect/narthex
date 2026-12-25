@@ -24,7 +24,7 @@ export default defineConfig({
       AUTH_LIMIT: bindings.rateLimit({ namespace: "4101", simple: { limit: 30, period: 60 } }),
       // The dataset the edge Worker writes to.
       DATASET: bindings.text("agent_edge_events"),
-      // Optional: "<date> <agent> <agent>" for agents that began to be counted later than the rest.
+      // Optional: "<date> <agent> ...; <date> <agent> ..." for agents counted later than the rest.
       AGENTS_ADDED: bindings.text(""),
       // Account Analytics, read only.
       CF_API_TOKEN: bindings.secret(),

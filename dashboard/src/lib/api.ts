@@ -20,7 +20,7 @@ export interface Bucket {
   html: number;
   md: number;
 }
-/** GET /api/stats?period=7d&tz=America/Los_Angeles[&site=example.com] */
+/** Overview and one site: `stats()` in `worker/data.ts`. */
 export interface Stats {
   period: Period;
   /** The time zone every bucket is aligned to. */
@@ -53,7 +53,7 @@ export interface Door {
   path: string;
   on: boolean;
 }
-/** GET /api/sites?period&tz, most visited first. `smaller` is null with no Markdown pages. */
+/** Sites page, most visited first. `smaller` is null with no Markdown pages. */
 export interface SiteRow {
   host: string;
   visits: number;
@@ -63,21 +63,21 @@ export interface SiteRow {
   sentBack: number;
   missing: number;
 }
-/** GET /api/agents?period&tz, most visits first. */
+/** Agents page, most visits first. */
 export interface Agents {
   purposes: { purpose: Purpose; n: number; trend: number[] }[];
   rows: ({ agent: string; markdown: number; sentBack: number } & Record<Purpose, number>)[];
   /** Markdown pages read by agents with no known name. */
   unnamed: number;
 }
-/** GET /api/page?host=&path= */
+/** One page as people and as agents get it. */
 export interface Page {
   url: string;
   html: number;
   md: number;
   markdown: string;
 }
-/** GET /api/check?domain= looks at a site before it is added. Null = not found. */
+/** A look at a site before it is added. Null = not found. */
 export interface Check {
   domain: string;
   sitemap: number | null;
@@ -87,28 +87,26 @@ export interface Check {
 export interface Connection {
   connected: boolean;
 }
-/** GET /api/session, the only call that works signed out besides /api/auth/*. */
+/** Who is asking: signed in, signed out, or nobody has a passkey yet. */
 export interface Session {
   state: "in" | "out" | "setup";
 }
-/** GET /api/settings */
+/** GET /settings. A POST there removes a passkey or signs other devices out. */
 export interface Settings {
   passkeys: { id: string; name: string; device: "laptop" | "phone"; usedAt: string | null }[];
-  token: "working" | "missing" | "refused";
+  token: "working" | "missing" | "refused" | "unavailable";
   devices: { name: string; device: "laptop" | "phone"; seenAt: string; current: boolean }[];
 }
 /**
  * Errors are { error: ErrorCode } with a 4xx or 5xx status.
  *
  * Passkeys, JSON in and out:
- *   POST /api/auth/login/options            -> options for startAuthentication
- *   POST /api/auth/login/verify    {response}                -> Session
- *   POST /api/auth/register/options {code?}  -> options for startRegistration (code only when signed out)
- *   POST /api/auth/register/verify  {response, name, code?}  -> Session
- *   POST /api/auth/logout                                    -> Session
- *   POST /api/passkeys/remove       {id}                     -> Settings
- *   POST /api/sessions/clear                                 -> Settings (every other device)
- * GET /api/icon?host= returns the site's own icon image, or 404.
+ *   POST /api/auth/login-options                       -> options for startAuthentication
+ *   POST /api/auth/login             {response}        -> Session
+ *   POST /api/auth/register-options  {code?}           -> options for startRegistration (code only when signed out)
+ *   POST /api/auth/register          {response, name}  -> Session
+ * POST /sign-out ends this session and goes to /sign-in.
+ * GET /api/icon?host= returns the site's own icon, a blank one when it has none or is retired, or 404 for an invalid host.
  */
 export type ErrorCode =
   | "signed_out"

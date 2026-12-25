@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -8,9 +9,35 @@ struct Entry {
     body: String,
 }
 
+// shortcut: labels and URLs over 4 KiB are not links, raise if real corpora need it.
+const MAX_LINK_PART: usize = 4096;
+/// Splits `s` at the bracket closing one opened just before it, honoring nesting and escapes.
+fn balanced(s: &str, open: u8, close: u8) -> Option<(&str, &str)> {
+    let mut depth = 1;
+    let mut escaped = false;
+    for (i, b) in s.bytes().enumerate().take(MAX_LINK_PART) {
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some((&s[..i], &s[i + 1..]));
+            }
+        }
+    }
+    None
+}
+fn markdown_link(s: &str) -> Option<(&str, &str, &str)> {
+    let (title, rest) = balanced(s.strip_prefix('[')?, b'[', b']')?;
+    let (url, rest) = balanced(rest.strip_prefix('(')?, b'(', b')')?;
+    Some((title, url, rest))
+}
 fn link(s: &str) -> Option<(&str, &str, &str)> {
-    let (title, rest) = s.strip_prefix('[')?.split_once("](")?;
-    let (url, desc) = rest.split_once(')')?;
+    let (title, url, desc) = markdown_link(s)?;
     Some((title, url, desc.trim_start_matches([' ', ':', '-'])))
 }
 fn labelled_link(s: &str) -> Option<(&str, &str, &str)> {
@@ -165,14 +192,14 @@ fn is_stopword(w: &str) -> bool {
             | "i"
     )
 }
-fn stem(word: &str) -> String {
+pub fn stem(word: &str) -> Cow<'_, str> {
     if !word.is_ascii() || word.len() < 4 {
-        return word.to_string();
+        return Cow::Borrowed(word);
     }
     if word.len() >= 5 && word.ends_with("ies") {
         let mut out = word[..word.len() - 3].to_string();
         out.push('y');
-        return out;
+        return Cow::Owned(out);
     }
     let mut s = word;
     if s.len() >= 6 && s.ends_with("ing") {
@@ -197,7 +224,7 @@ fn stem(word: &str) -> String {
     if s.len() >= 4 && s.ends_with('e') && !s.ends_with("ee") {
         s = &s[..s.len() - 1];
     }
-    s.to_string()
+    Cow::Borrowed(s)
 }
 fn escape(s: &str) -> String {
     let mut out = String::new();
@@ -209,31 +236,50 @@ fn escape(s: &str) -> String {
     }
     out
 }
+const SNIPPET: usize = 200;
+/// Plain text of `s` with whitespace collapsed, cut one character past SNIPPET to show truncation.
 fn clean_snippet(s: &str) -> String {
-    let mut plain = String::with_capacity(s.len());
+    let mut plain = String::with_capacity(512);
+    let mut count = 0;
+    let mut space = false;
+    // Returns false once the snippet is full.
+    let mut push = |c: char| {
+        if c.is_whitespace() {
+            space = count > 0;
+        } else if count > 0 || !matches!(c, '-' | ':') {
+            if std::mem::take(&mut space) {
+                plain.push(' ');
+                count += 1;
+            }
+            plain.push(c);
+            count += 1;
+        }
+        count <= SNIPPET
+    };
     let mut rest = s.trim();
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix('[') {
-            if let Some((text, tail)) = after.split_once("](") {
-                if let Some((_, after_url)) = tail.split_once(')') {
-                    plain.push_str(text);
-                    rest = after_url;
+    // Bytes left at the next ']', so a run of unclosed '[' is searched once.
+    let mut close = usize::MAX;
+    while let Some(ch) = rest.chars().next() {
+        if ch == '[' {
+            if close > rest.len() {
+                close = rest.find(']').map_or(0, |i| rest.len() - i);
+            }
+            if close > 0 && rest.len() - close <= MAX_LINK_PART {
+                if let Some((text, _, tail)) = markdown_link(rest) {
+                    if !text.chars().all(&mut push) {
+                        break;
+                    }
+                    rest = tail;
                     continue;
                 }
             }
         }
-        let ch = rest.chars().next().unwrap();
         rest = &rest[ch.len_utf8()..];
-        if !matches!(ch, '*' | '\x60') {
-            plain.push(if ch.is_control() { ' ' } else { ch });
+        if !matches!(ch, '*' | '\x60') && !push(if ch.is_control() { ' ' } else { ch }) {
+            break;
         }
     }
     plain
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim_start_matches(['-', ':', ' '])
-        .to_string()
 }
 fn item(e: &Entry, out: &mut String) {
     let title = if e.title.is_empty() {
@@ -259,7 +305,7 @@ fn item(e: &Entry, out: &mut String) {
         let _ = write!(out, "- **{}**", escape(title));
     }
     let cleaned = clean_snippet(&e.body);
-    let snippet = cleaned.chars().take(200).collect::<String>();
+    let snippet = cleaned.chars().take(SNIPPET).collect::<String>();
     if !snippet.is_empty() {
         let _ = write!(out, " — {}", escape(snippet.trim()));
         if snippet.len() < cleaned.len() {
@@ -281,10 +327,13 @@ pub fn search(corpus: &str, query: &str, limit: usize) -> String {
         .iter()
         .copied()
         .filter(|w| !is_stopword(w))
-        .map(stem)
+        .map(|w| stem(w).into_owned())
         .collect();
     let needles: HashSet<String> = if filtered.is_empty() {
-        raw_terms.into_iter().map(stem).collect()
+        raw_terms
+            .into_iter()
+            .map(|w| stem(w).into_owned())
+            .collect()
     } else {
         filtered
     };
@@ -294,26 +343,24 @@ pub fn search(corpus: &str, query: &str, limit: usize) -> String {
     for e in &docs {
         let title = e.title.to_lowercase();
         let body = e.body.to_lowercase();
-        let mut freq: HashMap<String, usize> = HashMap::new();
+        let mut freq: HashMap<&str, usize> = HashMap::new();
         let mut len = 0;
         let mut title_hits = 0usize;
         for token in terms(&title) {
             len += 1;
-            let st = stem(token);
-            if needles.contains(&st) {
+            if let Some(needle) = needles.get(&*stem(token)) {
                 title_hits += 1;
-                *freq.entry(st).or_insert(0usize) += 1;
+                *freq.entry(needle).or_insert(0usize) += 1;
             }
         }
         for token in terms(&body) {
             len += 1;
-            let st = stem(token);
-            if needles.contains(&st) {
-                *freq.entry(st).or_insert(0usize) += 1;
+            if let Some(needle) = needles.get(&*stem(token)) {
+                *freq.entry(needle).or_insert(0usize) += 1;
             }
         }
         for token in freq.keys() {
-            *df.entry(token.clone()).or_insert(0usize) += 1;
+            *df.entry(*token).or_insert(0usize) += 1;
         }
         total += len;
         let exact = !phrase.is_empty() && (title.contains(&phrase) || body.contains(&phrase));

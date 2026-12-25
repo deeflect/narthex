@@ -11,12 +11,12 @@ interface Snapshot {
   pending: Pending;
   sent: Record<string, number>;
   canonical: string;
-  verified?: string;
+  lastStatus?: number;
   backoffUntil?: number;
   lastPost?: number;
 }
 interface Store {
-  get(key: string, type: 'json'): Promise<Snapshot | null>;
+  get<T>(key: string, type: 'json'): Promise<T | null>;
   put(key: string, value: string): Promise<void>;
 }
 interface Report {
@@ -25,19 +25,24 @@ interface Report {
   pages?: number;
   eligible?: string[];
   submitted?: number;
+  httpStatus?: number;
+  retryAt?: number;
+  endpointRetryAt?: number;
   preview?: Snapshot;
 }
 
 function retryAt(response: Response) {
   const header = response.headers.get('Retry-After') ?? '';
   const until = /^\d+$/.test(header) ? Date.now() + Number(header) * 1000 : Date.parse(header);
-  return Math.max(Date.now() + day, Number.isFinite(until) ? until : 0);
+  return Number.isFinite(until) ? until : 0;
 }
 class Backoff extends Error {
   until: number;
-  constructor(response: Response) {
+  endpoint: boolean;
+  constructor(response: Response, endpoint = false) {
     super('HTTP 429');
     this.until = retryAt(response);
+    this.endpoint = endpoint;
   }
 }
 async function publicFile(href: string, host: string, limit: number) {
@@ -65,22 +70,25 @@ async function publicFile(href: string, host: string, limit: number) {
 }
 
 async function crawl(site: Site) {
-  const root = await publicFile('https://' + site.host + site.sitemap, site.host, 16 << 20);
+  const root = await publicFile('https://' + site.host + site.sitemap, site.host, 4 << 20);
   const doc = parseSitemap(root.body, site.host, maxUrls);
   const entries = new Map<string, string>();
   let truncated = doc.truncated;
   if (doc.index) {
     let children = 0;
     for (const href of doc.entries.keys()) {
-      if (children++ === 10 || entries.size >= maxUrls) {
+      if (children++ === 10 || (truncated && entries.size >= maxUrls)) {
         truncated = true;
         break;
       }
-      const child = await publicFile(href, site.host, 16 << 20);
-      const parsed = parseSitemap(child.body, site.host, maxUrls - entries.size);
+      const child = await publicFile(href, site.host, 4 << 20);
+      const parsed = parseSitemap(child.body, site.host, maxUrls);
       if (parsed.index) throw Error('Nested sitemap index');
-      for (const [url, stamp] of parsed.entries) entries.set(url, stamp);
       truncated ||= parsed.truncated;
+      for (const [url, stamp] of parsed.entries) {
+        if (entries.size < maxUrls || entries.has(url)) entries.set(url, stamp);
+        else truncated = true;
+      }
     }
   } else {
     for (const [url, stamp] of doc.entries) entries.set(url, stamp);
@@ -124,15 +132,19 @@ async function runHost(store: Store, site: Site, dry: boolean): Promise<Report> 
   const host = site.host,
     key = site.indexNowKey!,
     stateKey = 'v1:' + host;
-  const old = await store.get(stateKey, 'json');
+  const old = await store.get<Snapshot>(stateKey, 'json');
   const now = Date.now();
-  if ((old?.backoffUntil ?? 0) > now) return { host, status: 'backoff' };
+  if (old?.backoffUntil && old.backoffUntil > now) return { host, status: 'backoff', retryAt: old.backoffUntil };
   let state = old;
   const save = async () => {
-    if (!dry) await store.put(stateKey, JSON.stringify(state));
+    const next = JSON.stringify(state);
+    if (!dry && next !== JSON.stringify(old)) await store.put(stateKey, next);
   };
   try {
     const { pages, canonical, truncated } = await crawl(site);
+    // A broken build can publish an empty sitemap. Keep the last good list instead of announcing removals.
+    if (!Object.keys(pages).length && Object.keys(old?.pages ?? {}).length)
+      return { host, status: 'empty sitemap', pages: 0 };
     const baseline = !old?.pages || canonical !== old.canonical;
     const pending = baseline ? {} : changes(old, pages, truncated);
     const sent = Object.fromEntries(Object.entries(old?.sent ?? {}).filter(([, at]) => at + day > now));
@@ -157,30 +169,36 @@ async function runHost(store: Store, site: Site, dry: boolean): Promise<Report> 
     if (dry) return { ...report, preview: state };
     if (eligible.length) {
       const keyLocation = 'https://' + canonical + '/' + key + '.txt';
-      if (state.verified !== keyLocation) {
-        const file = await publicFile(keyLocation, host, 256);
-        if (file.href !== keyLocation || file.body.trim() !== key)
-          return { ...report, status: 'key mismatch' };
-        state.verified = keyLocation;
+      // A site deploy can remove a previously valid file while the KV snapshot survives.
+      const file = await publicFile(keyLocation, host, 256);
+      if (file.href !== keyLocation || file.body.trim() !== key) {
+        await save();
+        return { ...report, status: 'key mismatch' };
       }
       state.lastPost = now;
       const response = await fetch('https://www.bing.com/indexnow', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'User-Agent': 'Narthex/1.0 (+https://narthex.sh/)' },
         body: JSON.stringify({ host: canonical, key, keyLocation, urlList: eligible }),
         redirect: 'manual',
         signal: AbortSignal.timeout(15000),
       });
+      state.lastStatus = response.status;
       if (response.status === 429) {
         void response.body?.cancel().catch(() => {});
-        throw new Backoff(response);
+        throw new Backoff(response, true);
       }
       void response.body?.cancel().catch(() => {});
-      if (![200, 202].includes(response.status)) throw Error('IndexNow HTTP ' + response.status);
+      if (![200, 202].includes(response.status)) {
+        // An explicit refusal used up nothing, so the batch may go out again today.
+        state.lastPost = old?.lastPost;
+        throw Error('IndexNow HTTP ' + response.status);
+      }
       for (const url of eligible) {
         delete pending[url];
         sent[url] = now;
       }
+      report.httpStatus = response.status;
       report.submitted = eligible.length;
       report.status = 'submitted';
     }
@@ -189,8 +207,9 @@ async function runHost(store: Store, site: Site, dry: boolean): Promise<Report> 
   } catch (error) {
     if (error instanceof Backoff) {
       // A sitemap can rate-limit even before the first baseline exists.
-      if (!dry) await store.put(stateKey, JSON.stringify({ ...state, backoffUntil: error.until }));
-      return { host, status: 'backoff' };
+      const until = Math.max(Date.now() + day, error.until);
+      if (!dry) await store.put(stateKey, JSON.stringify({ ...state, backoffUntil: until }));
+      return { host, status: 'backoff', httpStatus: 429, retryAt: until, endpointRetryAt: error.endpoint ? error.until : undefined };
     }
     if (state && state !== old) await save();
     throw error;
@@ -204,19 +223,68 @@ export async function runIndexNow(
   const reports: Report[] = [];
   for (const host of new Set(opts.hosts ?? registered)) {
     const site = siteFor(host);
-    if (!site?.sitemap) continue;
+    if (!site?.indexNowKey || !site.sitemap) continue;
     try {
-      if (!site.indexNowKey) {
-        // Nothing to announce, but the public page list lets the stats name those pages.
-        const { pages, canonical } = await crawl(site);
-        if (!opts.dryRun)
-          await env.INDEXNOW_STATE.put('v1:' + site.host, JSON.stringify({ canonical, pages, pending: {}, sent: {} }));
-        continue;
-      }
       reports.push(await runHost(env.INDEXNOW_STATE, site, opts.dryRun === true));
     } catch (error) {
       reports.push({ host, status: error instanceof Error ? error.message : 'failed' });
     }
+  }
+  return reports;
+}
+
+const scheduledSites = registered.filter((host) => {
+  const site = siteFor(host);
+  return site?.indexNowKey && site.sitemap;
+});
+export function scheduledHost(time: number): string | undefined {
+  // Start at 02:15 UTC so Wattlas keeps the first slot after its old 07:00 cooldown.
+  return scheduledSites[(new Date(time).getUTCHours() + 22) % 24];
+}
+
+const unannounced = registered.filter((host) => siteFor(host)?.sitemap && !siteFor(host)?.indexNowKey);
+/** Sites that announce nothing still keep their public page list, so visits to those pages can be named. */
+export async function savePages(env: { INDEXNOW_STATE: Store }, time: number) {
+  // shortcut: one site an hour, 24 at most. Take two per hour when there are more.
+  const host = unannounced[new Date(time).getUTCHours()];
+  if (!host) return;
+  try {
+    const { pages, canonical, truncated } = await crawl(siteFor(host)!);
+    const count = Object.keys(pages).length;
+    if (!count) return;
+    const old = await env.INDEXNOW_STATE.get<Snapshot>('v1:' + host, 'json');
+    if (truncated && Object.keys(old?.pages ?? {}).length > count) return;
+    const next = JSON.stringify({ canonical, pages, pending: {}, sent: {} });
+    if (next !== JSON.stringify(old)) await env.INDEXNOW_STATE.put('v1:' + host, next);
+  } catch (error) {
+    console.error('Page list', host, error instanceof Error ? error.stack : error);
+  }
+}
+
+export async function runScheduled(env: { INDEXNOW_STATE: Store }, time: number): Promise<Report[]> {
+  const host = scheduledHost(time);
+  if (!host) return [];
+  const store = env.INDEXNOW_STATE;
+  const key = 'indexnow:throttle';
+  const read = () => store.get<{ until: number; failures: number }>(key, 'json');
+  const throttle = await read();
+  if (throttle && throttle.until > Date.now())
+    return [{ host, status: 'endpoint backoff', retryAt: throttle.until }];
+
+  const reports = await runIndexNow(env, { hosts: [host] });
+  const result = reports[0];
+  if (result?.endpointRetryAt !== undefined && result.httpStatus === 429) {
+    // Another run may have written since the first read.
+    const latest = await read();
+    const failures = Math.min(4, (latest?.failures ?? 0) + 1);
+    // Keep the full host cooldown. Only an endpoint 429 pauses other sites.
+    const delay = 2 ** failures * 3_600_000;
+    const until = Math.max(Date.now() + delay, result.endpointRetryAt, latest?.until ?? 0);
+    await store.put(key, JSON.stringify({ until, failures }));
+  } else if (result?.submitted) {
+    const latest = await read();
+    if (latest?.failures && latest.until <= Date.now())
+      await store.put(key, JSON.stringify({ until: 0, failures: 0 }));
   }
   return reports;
 }

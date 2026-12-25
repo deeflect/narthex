@@ -1,3 +1,9 @@
+export declare function routed(pathname: string): string[];
+export declare function isProtectedPath(pathname: string): boolean;
+export declare function isWellKnown(pathname: string): boolean;
+export declare function noTransform(res: Response): boolean;
+export declare function mediaWeights(value: string | null, targets: readonly string[]): Map<string, number>;
+export declare function acceptsMarkdown(value: string | null): boolean;
 export declare function limitedBytes(res: Request | Response, maxBytes?: number): Promise<Uint8Array<ArrayBuffer> | null>;
 export declare function limitedText(res: Request | Response, maxBytes?: number): Promise<string | null>;
 export interface RequestMeta {
@@ -9,6 +15,9 @@ export interface RequestMeta {
     verifiedBot?: string | null;
 }
 export interface AgentEdgeBinding {
+    isProtected?(url: string): Promise<boolean> | boolean;
+    /** Files to read the corpus from, best first. Empty when the answer to this URL is already cached. */
+    corpusPaths?(url: string): Promise<readonly string[]> | readonly string[];
     wellKnown(url: string, meta?: RequestMeta): Promise<Response | null>;
     search(url: string, corpus: string | null, meta?: RequestMeta): Promise<Response>;
     ask?(url: string, method: string, accept: string | null, bodyText: string | null, corpus: string | null, meta?: RequestMeta): Promise<Response>;

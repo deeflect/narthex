@@ -14,7 +14,8 @@
   // "kv_namespaces": [
   //   { "binding": "INDEXNOW_STATE", "id": "YOUR_KV_NAMESPACE_ID" }
   // ],
-  // "triggers": { "crons": ["0 7 * * *"] },
+  // Requires the INDEXNOW_STATE KV namespace binding above
+  // "triggers": { "crons": ["15 * * * *"] },
   // Attach proxied external origins or Cloudflare Pages sites via zone routes:
   "routes": [
     // { "pattern": "example.com/*", "zone_name": "example.com" }

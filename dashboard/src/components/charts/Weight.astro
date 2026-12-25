@@ -9,18 +9,21 @@ interface Props {
   stats: Stats;
 }
 const { stats } = Astro.props;
-const { weight, weightHours: hours, tz } = stats;
-const most = Math.max(1, ...weight.map((w) => w.html));
+const { weightHours: hours, tz } = stats;
 const now = clock(stats.end, tz);
-const label = (t: string) => {
-  const at = clock(t, tz);
+const label = (at: typeof now) => {
   if (hours < 24) return `${String(at.hour).padStart(2, "0")}:00`;
   if (hours === 24 && at.day === now.day) return "Today";
   return hours === 24 ? `${at.weekday} ${at.day}` : `${at.day} ${at.month}`;
 };
-const tip = (w: Stats["weight"][number]) =>
+const weight = stats.weight.map((w) => {
+  const at = clock(w.t, tz);
+  return { ...w, label: label(at), title: hours === 24 ? label(at) : span(at, hours) };
+});
+const most = Math.max(1, ...weight.map((w) => w.html));
+const tip = (w: (typeof weight)[number]) =>
   JSON.stringify({
-    title: hours === 24 ? label(w.t) : span(w.t, hours, tz),
+    title: w.title,
     rows: [
       { label: "HTML", value: megabytes(w.html), key: "dashed" },
       { label: "Markdown", value: megabytes(w.md), key: "accent" },
@@ -39,15 +42,15 @@ const tip = (w: Stats["weight"][number]) =>
   <Tips label="Page weight">
     <div class="bars">
       {weight.map((w) => (
-        <div class="bar" role="img" aria-label={`${label(w.t)}: HTML ${megabytes(w.html)}, Markdown ${megabytes(w.md)}`} data-tip={tip(w)}>
+        <div class="bar" role="img" aria-label={`${w.label}: HTML ${megabytes(w.html)}, Markdown ${megabytes(w.md)}`} data-tip={tip(w)}>
           <div class="room">
             <div class="html" style={`height:${((w.html / most) * 100).toFixed(2)}%`}>
               <span class="mono-small">{count(Math.round(w.html / 1e6))}</span>
-              <div class="md" style={`height:${w.html ? ((w.md / w.html) * 100).toFixed(2) : 0}%`} />
+              <div class="md" style={`height:${w.html ? Math.min(100, (w.md / w.html) * 100).toFixed(2) : 0}%`} />
             </div>
           </div>
-          <span class="small wide">{label(w.t)}</span>
-          <span class="small narrow">{label(w.t).replace(/^\D+ (?=\d+$)/, "")}</span>
+          <span class="small wide">{w.label}</span>
+          <span class="small narrow">{w.label.replace(/^\D+ (?=\d+$)/, "")}</span>
         </div>
       ))}
     </div>

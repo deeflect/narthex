@@ -68,7 +68,7 @@ function digest(skill: Skill) {
   }
   return result;
 }
-function openapi(site: Site, origin: string) {
+function openapi(origin: string) {
   const urlParam = {
     name: 'url',
     in: 'query',
@@ -124,17 +124,13 @@ function openapi(site: Site, origin: string) {
   );
   return {
     openapi: '3.1.0',
-    info: { title: site.host + ' public tools', version: '1.0.0' },
+    info: { title: 'Awesome GEO public tools', version: '1.0.0' },
     servers: [{ url: origin }],
     paths,
   };
 }
 function json(data: unknown, type = 'application/json', cors = false) {
-  const headers = new Headers({
-    'Content-Type': type,
-    'Cache-Control': 'public, max-age=300',
-    'X-Content-Type-Options': 'nosniff',
-  });
+  const headers = new Headers({ 'Content-Type': type, 'Cache-Control': 'public, max-age=300' });
   if (cors) headers.set('Access-Control-Allow-Origin', '*');
   return new Response(JSON.stringify(data), { headers });
 }
@@ -172,11 +168,11 @@ function ard(site: Site) {
   if (site.openapi)
     entries.push(
       entry(
-        'api:tools',
-        site.host + ' public tools',
+        'api:geo-tools',
+        'Awesome GEO public tools',
         'application/vnd.oai.openapi+json',
         origin + known + 'openapi.json',
-        'What public tools are available on ' + site.host + '?',
+        'How can I check crawler access to a website?',
       ),
     );
   if (site.apiCatalog)
@@ -186,7 +182,7 @@ function ard(site: Site) {
         site.host + ' service catalog',
         'application/linkset+json',
         origin + known + 'api-catalog',
-        'Where can I find the services available at ' + site.host + '?',
+        site.apiCatalogQuery ?? 'Where can I find the services available at ' + site.host + '?',
       ),
     );
   return {
@@ -270,7 +266,7 @@ export async function discover(site: Site, path: string): Promise<Response | nul
       'application/linkset+json',
     );
   }
-  if (path === known + 'openapi.json' && site.openapi) return json(openapi(site, origin));
+  if (path === known + 'openapi.json' && site.openapi) return json(openapi(origin));
   const card = mcpCard(site);
   if ((path === known + 'mcp/server-card.json' || path === known + 'mcp/server-card') && card)
     return json(card, 'application/json', true);
@@ -285,7 +281,6 @@ export async function discover(site: Site, path: string): Promise<Response | nul
       headers: {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'public, max-age=86400',
-        'X-Content-Type-Options': 'nosniff',
       },
     });
   if (!site.skills || !path.startsWith(skillRoot)) return null;
@@ -303,9 +298,5 @@ export async function discover(site: Site, path: string): Promise<Response | nul
       ),
     });
   const skill = site.skills.find((s) => path === skillRoot + s.name + '/SKILL.md');
-  return skill
-    ? new Response(skillText(skill), {
-        headers: { 'Content-Type': markdown, 'X-Content-Type-Options': 'nosniff' },
-      })
-    : null;
+  return skill ? new Response(skillText(skill), { headers: { 'Content-Type': markdown } }) : null;
 }

@@ -53,9 +53,9 @@ const x = (i: number) => 20 + i * 24;
   <ul>
     {left.top.map(({ name, n }, i) => (
       <li style={`top:${2 + i * 44}px;left:${x(i) + 16}px`}>
-        <a href={`${links.overview}?agent=${encodeURIComponent(name)}`}>
+        <a href={links.agent(name, query)}>
           <AgentMark name={name} size={16} />
-          <span>{name}</span>
+          <span title={name}>{name}</span>
           <span class="mono">{count(n)}</span>
         </a>
       </li>
@@ -126,6 +126,16 @@ const x = (i: number) => 20 + i * 24;
   }
   a:active {
     background: var(--secondary);
+  }
+  a > span:not(.mono, .blank) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .blank,
+  .mono {
+    flex-shrink: 0;
   }
   .blank {
     width: 16px;

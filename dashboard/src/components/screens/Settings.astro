@@ -20,7 +20,7 @@ interface Props {
 const { settings, now, tz, done } = Astro.props;
 const { passkeys, token, devices } = settings;
 const others = devices.filter((d) => !d.current).length;
-const tokens = { working: "Working", missing: "Missing", refused: "Refused by Cloudflare" };
+const tokens = { working: "Working", missing: "Missing", refused: "Refused by Cloudflare", unavailable: "Unavailable" };
 ---
 
 <PageTitle text="Settings" />
@@ -52,7 +52,7 @@ const tokens = { working: "Working", missing: "Missing", refused: "Refused by Cl
     <ul>
       <Row icon="cloud" title="Account Analytics, read only" note={tokens[token]} />
     </ul>
-    {token !== "working" && <Command text="npm run token" />}
+    {(token === "missing" || token === "refused") && <Command text="npm run token" />}
   </div>
 </section>
 <section class="group">

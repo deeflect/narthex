@@ -48,7 +48,9 @@ const parts = [
         <td class="who">
           <a class="cover strong" href={href(r.agent)}>
             <AgentMark name={r.agent} />
-            {r.agent}
+            <span class="label" title={r.agent}>
+              {r.agent}
+            </span>
           </a>
         </td>
         <td class="bar">
@@ -66,9 +68,11 @@ const parts = [
     ))}
     {agents.unnamed > 0 && (
       <tr>
-        <td class="quiet" colspan="6">
+        <td class="quiet">
           Unnamed<span class="only-small">, Markdown pages</span>
         </td>
+        <td class="bar" />
+        <td class="part" colspan="4" />
         <td class="right mono">{count(agents.unnamed)}</td>
         <td class="part" />
       </tr>
@@ -88,10 +92,21 @@ const parts = [
   td {
     height: 57px;
   }
+  td.who {
+    max-width: 204px;
+    padding-right: 16px;
+  }
   .who a {
     display: flex;
     align-items: center;
     gap: 12px;
+    min-width: 0;
+  }
+  .who .label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
   }
   .stack {
     display: flex;
@@ -131,10 +146,17 @@ const parts = [
     td {
       height: auto;
     }
+    .who {
+      max-width: none;
+      min-width: 0;
+    }
     td.bar {
       display: block;
       grid-row: 2;
       grid-column: 1 / 3;
+    }
+    td.bar:empty {
+      display: none;
     }
     .part {
       display: none;

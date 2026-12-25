@@ -36,7 +36,7 @@ if (values.help || !values.domain) {
       '  --no-poppy           Disable /.well-known/poppy.json manifest',
       '  --no-agents-md       Disable auto /agents.md guide',
       '  --auto-llms          Enable auto /llms.txt synthesis from homepage + sitemap',
-      '  --zone-route         Add a Cloudflare Zone Route trigger to cloudflare.config.ts',
+      '  --zone-route         Add a Cloudflare Zone Route to wrangler.jsonc',
     ].join('\n'),
   );
   process.exit(values.help ? 0 : 1);
@@ -81,10 +81,10 @@ if (!sitesSrc.includes(`'${host}'`)) {
   if (!sitesSrc.includes(overridesAnchor)) {
     throw new Error('Could not find overrides table in src/sites.ts');
   }
-  sitesSrc = sitesSrc.replace(overridesAnchor, overridesAnchor + overrideEntry);
+  sitesSrc = sitesSrc.replace(overridesAnchor, () => overridesAnchor + overrideEntry);
   const hostsAnchor = 'export const hosts = [\n';
   if (sitesSrc.includes(hostsAnchor)) {
-    sitesSrc = sitesSrc.replace(hostsAnchor, `${hostsAnchor}  '${host}',\n`);
+    sitesSrc = sitesSrc.replace(hostsAnchor, () => `${hostsAnchor}  '${host}',\n`);
   }
   writeFileSync(sitesPath, sitesSrc);
   console.log('Registered ' + host + ' in src/sites.ts');
@@ -92,41 +92,47 @@ if (!sitesSrc.includes(`'${host}'`)) {
   console.log(host + ' is already registered in src/sites.ts');
 }
 
-const exampleCf = resolve(root, 'cloudflare.config.example.ts');
-const configPath = resolve(root, 'cloudflare.config.ts');
-if (existsSync(exampleCf) && !existsSync(configPath)) {
-  const triggerLine = values['zone-route']
-    ? `      triggers.fetch({ pattern: '${host}/*', zone: '${zone}' }),`
-    : "      // triggers.fetch({ pattern: 'example.com/*', zone: 'example.com' }),";
-  const cfg = [
-    "import { bindings, defineConfig, triggers } from 'cf/config';",
-    '',
-    'export default defineConfig({',
-    '  worker: {',
-    "    name: 'narthex',",
-    "    entrypoint: './src/index.ts',",
-    "    compatibilityDate: '2026-12-01',",
-    '    workersDev: false,',
-    '    previewUrls: false,',
-    '    observability: { enabled: true, headSamplingRate: 0.1 },',
-    '    env: {',
-    "      AGENT_TELEMETRY: bindings.analyticsEngineDataset({ name: 'agent_edge_events' }),",
-    '      INDEXNOW_STATE: bindings.kv(),',
-    '    },',
-    '    triggers: [',
-    "      triggers.scheduled({ schedule: '0 7 * * *' }),",
-    triggerLine,
-    '    ],',
-    '  },',
-    '});',
-    '',
-  ].join('\n');
-  writeFileSync(configPath, cfg);
-  console.log('Wrote cloudflare.config.ts (prebuilt WASM included — no Rust required).');
-} else if (!existsSync(exampleCf)) {
-  console.log('Edit wrangler.jsonc (or wrangler.example.jsonc) to add routes for ' + host + '.');
+const exampleWrangler = resolve(root, 'wrangler.example.jsonc');
+const wranglerPath = resolve(root, 'wrangler.jsonc');
+const routePattern = `${host}/*`;
+const addZoneRoute = (src) => {
+  const match = /("routes"\s*:\s*\[\r?\n?)([\s\S]*?)(\])/.exec(src);
+  if (!match) throw new Error('Could not find routes array in wrangler.jsonc');
+  const active = match[2].replace(/\/\/[^\n]*/g, '');
+  if (active.includes(JSON.stringify(routePattern))) return { src, added: false };
+  const hasRoutes = active.trim().length > 0;
+  const prefix = match[1].endsWith('\n') ? '' : '\n';
+  const suffix = match[1].endsWith('\n') ? '' : '  ';
+  const entry = `    { "pattern": ${JSON.stringify(routePattern)}, "zone_name": ${JSON.stringify(zone)} }${hasRoutes ? ',' : ''}\n`;
+  return {
+    src: src.replace(match[0], () => `${match[1]}${prefix}${entry}${match[2]}${suffix}${match[3]}`),
+    added: true,
+  };
+};
+
+if (!existsSync(wranglerPath) && existsSync(exampleWrangler)) {
+  let src = readFileSync(exampleWrangler, 'utf8');
+  if (values['zone-route']) src = addZoneRoute(src).src;
+  writeFileSync(wranglerPath, src);
+  console.log(
+    values['zone-route']
+      ? `Wrote wrangler.jsonc with route ${routePattern} (prebuilt WASM included — no Rust required).`
+      : 'Copied wrangler.example.jsonc to wrangler.jsonc (prebuilt WASM included — no Rust required).',
+  );
+} else if (existsSync(wranglerPath)) {
+  if (values['zone-route']) {
+    const { src, added } = addZoneRoute(readFileSync(wranglerPath, 'utf8'));
+    if (added) {
+      writeFileSync(wranglerPath, src);
+      console.log(`Added route ${routePattern} to wrangler.jsonc`);
+    } else {
+      console.log(`Route ${routePattern} is already in wrangler.jsonc`);
+    }
+  } else {
+    console.log('Kept existing wrangler.jsonc');
+  }
 } else {
-  console.log('Kept existing cloudflare.config.ts');
+  console.log('Edit wrangler.jsonc (or wrangler.example.jsonc) to add routes for ' + host + '.');
 }
 
 if (!privatePaths.length) {
@@ -134,5 +140,5 @@ if (!privatePaths.length) {
 }
 console.log('\nNext steps (no Rust toolchain needed):');
 console.log('  1. npm test');
-console.log('  2. cf auth login && cf deploy   # or: npx wrangler deploy');
+console.log('  2. npx wrangler deploy');
 console.log('  3. npm run verify:fleet -- --domains ' + host + ' --scan');

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { engines, familyOf } from "../src/lib/agents.ts";
+import { clock, when } from "../src/lib/format.ts";
+import { links } from "../src/lib/links.ts";
+import { fallbackMark, marks } from "../src/lib/marks.ts";
 import { buildAgents, buildSites, buildStats, parseAdded } from "../worker/stats.ts";
 
 const HOUR = 3_600_000;
@@ -117,6 +122,24 @@ test("counted marker excludes late-added agents from visits change", () => {
   });
   assert.equal(sw.kpis.visits.value, 350);
   assert.equal(sw.kpis.visits.change, 0);
+  // "Other AI" and chatgpt.com.
+  assert.equal(sw.counted.agents, 2);
+  const none = buildStats({ period: "7d", tz: "UTC", end, hours: [], totals: [], prev: [], paths: [], added: wildAdded, registered: [], same });
+  assert.equal(none.counted.agents, 2, "one per wildcard until the first visit");
+
+  const mixed = buildStats({
+    period: "7d",
+    tz: "UTC",
+    end,
+    hours: [],
+    totals: [{ host: "example.com", a: "sig:chatgpt.com", k: "ai_crawler", n: "1" }],
+    prev: [],
+    paths: [],
+    added: wildAdded,
+    registered: [],
+    same,
+  });
+  assert.equal(mixed.counted.agents, 2, "a wildcard with no visit still counts next to one that has some");
 
   // www. and bare hosts merge under the dominant observed host instead of splitting into duplicate rows.
   const merged = buildSites(
@@ -152,6 +175,46 @@ test("counted marker excludes late-added agents from visits change", () => {
     same,
   });
   assert.equal(s2.counted, null);
+
+  // Semicolon-separated rollout batches apply independent cutoffs and mark the earliest in-window rollout.
+  const multi = parseAdded("2026-12-23T21:30:00Z ExaUser Amazonbot; 2026-12-22T03:00:00Z ShapBot ExaSearchBot");
+  const s24 = buildStats({
+    period: "24h",
+    tz: "UTC",
+    end: Date.parse("2026-12-25T18:00:00Z"),
+    hours: [],
+    totals: [
+      { host: "example.com", a: "OAI-SearchBot", k: "ai_crawler", n: "100" },
+      { host: "example.com", a: "ShapBot", k: "ai_crawler", n: "200" },
+      { host: "example.com", a: "Amazonbot", k: "ai_crawler", n: "50" },
+    ],
+    prev: [
+      { host: "example.com", a: "OAI-SearchBot", k: "ai_crawler", n: "100" },
+      { host: "example.com", a: "ShapBot", k: "ai_crawler", n: "100" },
+    ],
+    paths: [],
+    added: multi,
+    registered: ["example.com"],
+    same,
+  });
+  // Dec 22 batch (ShapBot) is before start-24h so it counts in 24h change (300 vs 200 = +50%); Dec 23 batch (Amazonbot) is excluded.
+  assert.equal(s24.kpis.visits.change, 50);
+  assert.equal(s24.counted, null);
+
+  const s7 = buildStats({
+    period: "7d",
+    tz: "UTC",
+    end: Date.parse("2026-12-25T18:00:00Z"),
+    hours: [],
+    totals: [],
+    prev: [],
+    paths: [],
+    added: multi,
+    registered: ["example.com"],
+    same,
+  });
+  // Earliest in-window batch is Dec 22; ExaSearchBot + ExaUser collapse to one Exa family -> 3 families total.
+  assert.deepEqual(s7.counted, { at: "2026-12-22T03:00:00.000Z", agents: 3 });
 });
 
 test("DST transition day aligns daily buckets to local midnight and places heat in local hours", () => {
@@ -287,4 +350,102 @@ test("buildSites and buildAgents aggregate rows correctly", () => {
   assert.equal(agentData.unnamed, 4);
   assert.deepEqual(agentData.rows, [{ agent: "OpenAI", answering: 0, search: 50, training: 0, markdown: 10, sentBack: 2 }]);
   assert.equal(agentData.purposes.find((p) => p.purpose === "search")?.n, 50);
+});
+
+test("an end inside an hour adds no extra column", () => {
+  const end = Date.parse("2026-12-23T12:35:00Z");
+  // Analytics Engine gives 25 hours here. The first one is cut off.
+  const hours = Array.from({ length: 25 }, (_, i) => ({ t: sqlTime(Date.parse("2026-12-22T12:00:00Z") + i * HOUR), a: "GPTBot", k: "ai_crawler", n: "1" }));
+  const build = (period, end, tz = "UTC") => buildStats({ period, tz, end, hours, totals: [], prev: [], paths: [], added: null, registered: [], same });
+  const s = build("24h", end);
+  assert.equal(s.buckets.length, 24);
+  assert.equal(s.buckets[0].t, "2026-12-22T13:00:00.000Z");
+  assert.equal(s.buckets.at(-1).t, "2026-12-23T12:00:00.000Z");
+  assert.ok(s.buckets.every((b) => b.training === 1));
+  for (const tz of ["UTC", "America/Los_Angeles", "Asia/Kolkata"])
+    for (let i = 0; i < 36; i++) {
+      const { buckets, weight } = build("24h", end + i * 300_000, tz);
+      assert.equal(buckets.length, 24);
+      assert.equal(weight.length, 8);
+      assert.equal(new Set(weight.map((w) => clock(w.t, tz).hour)).size, 8, "no label twice");
+    }
+  // The heat map still has both halves of the hour.
+  assert.equal(
+    build("7d", end)
+      .heat.flat()
+      .reduce((a, b) => a + b),
+    25,
+  );
+});
+
+test("site trends share coarse rows out over the bins they cover", () => {
+  const end = Date.parse("2026-12-23T12:35:00Z");
+  for (const [period, days, every, bins] of [
+    ["24h", 1, 1, 12],
+    ["7d", 7, 4, 14],
+    ["30d", 30, 24, 15],
+  ]) {
+    // One visit a minute, in the steps Analytics Engine answers with.
+    const start = end - days * 24 * HOUR,
+      size = every * HOUR,
+      trends = [];
+    for (let t = Math.floor(start / size) * size; t < end; t += size)
+      trends.push({ t: sqlTime(t), host: "example.com", n: String((Math.min(end, t + size) - Math.max(start, t)) / 60_000) });
+    const [{ trend }] = buildSites([], trends, end, period, ["example.com"], same);
+    assert.equal(trend.length, bins);
+    for (const n of trend) assert.ok(Math.abs(n - (days * 1440) / bins) < 0.001, `${period}: steady visits draw a flat line`);
+  }
+});
+
+test("a site with no HTML to compare has no smaller figure", () => {
+  const totals = [{ host: "example.com", a: "GPTBot", k: "markdown", n: "10", h: "0", m: "500" }];
+  assert.equal(buildSites(totals, [], 0, "7d", ["example.com"], same)[0].smaller, null);
+});
+
+test("when() tells years apart and formats are made once", (t) => {
+  const now = "2026-12-23T20:00:00Z";
+  assert.equal(when("2026-12-23T01:00:00Z", now, "UTC"), "today");
+  assert.equal(when("2026-12-19T01:00:00Z", now, "UTC"), "19 December");
+  assert.equal(when("2025-12-23T20:00:00Z", now, "UTC"), "23 December 2025");
+  assert.equal(when("2026-12-24T01:00:00Z", now, "America/Los_Angeles"), "today");
+  const made = t.mock.method(Intl, "DateTimeFormat").mock;
+  for (let i = 0; i < 5; i++) {
+    clock(now, "Europe/Paris");
+    when(now, now, "Europe/Paris");
+  }
+  assert.equal(made.callCount(), 2);
+});
+
+test("picking an agent keeps the period", () => {
+  assert.equal(links.agent("You.com", "?period=24h"), "/?period=24h&agent=You.com");
+  assert.equal(links.agent("OpenAI"), "/?agent=OpenAI");
+});
+
+test("every agent and engine the edge Worker counts has a name and a mark here", () => {
+  const source = readFileSync(new URL("../../src/telemetry.ts", import.meta.url), "utf8");
+  const list = (name) => [...source.match(new RegExp(`const ${name} = \\[([^\\]]+)\\]`))[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const bots = list("bots");
+  assert.ok(bots.length > 30);
+  assert.deepEqual(
+    bots.filter((bot) => !familyOf(bot)),
+    [],
+  );
+  assert.deepEqual(
+    list("engines").filter((e) => !engines[e]),
+    [],
+  );
+  const families = new Set([
+    ...bots.map((bot) => familyOf(bot)),
+    familyOf("Verified:AI Search"),
+    familyOf("sig:web-bot-auth.cloudflare-browser-rendering-085.workers.dev"),
+    ...Object.values(engines).map(([, family]) => family),
+  ]);
+  assert.deepEqual(
+    [...families].filter((name) => name !== "Keenable" && !marks[name]),
+    [],
+  );
+  assert.ok(fallbackMark.d.length > 0);
+  assert.equal(familyOf("sig:web-bot-auth.cloudflare-browser-rendering-085.workers.dev"), "Cloudflare");
+  assert.equal(familyOf("sig:chatgpt.com"), "OpenAI");
+  assert.equal(familyOf("sig:agent.acme.ai"), "agent.acme.ai");
 });

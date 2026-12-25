@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { hosts, siteFor } from "../../src/sites.ts";
 import { periods, type Agents, type Period, type Settings, type SiteRow, type Stats } from "../src/lib/api.ts";
-import { Failure, now, query, reader, type Source } from "./analytics.ts";
+import { Failure, now, query, reader, validateDataset, type Source } from "./analytics.ts";
 import { owner } from "./owner.ts";
 import { doors, hostname } from "./pages.ts";
 import { buildAgents, buildSites, buildStats, parseAdded } from "./stats.ts";
@@ -52,16 +52,21 @@ export async function agents(period: Period): Promise<Agents> {
 /** Every site for the menu, most visited first. */
 export function menu({ flow }: Stats) {
   const visits = new Map(hosts.map((host) => [host, 0]));
-  for (const { host, n } of flow) visits.set(host, (visits.get(host) ?? 0) + n);
+  for (const { host, n } of flow) {
+    const site = same(host);
+    // Only sites of this Narthex have a page to open.
+    if (visits.has(site)) visits.set(site, visits.get(site)! + n);
+  }
   return [...visits].sort(([a, m], [b, n]) => n - m || a.localeCompare(b)).map(([host]) => host);
 }
 export async function settings(token: string): Promise<Settings> {
   const probe = async (): Promise<Settings["token"]> => {
     try {
-      await query(source, `SELECT COUNT() AS n FROM ${source.DATASET} WHERE timestamp > NOW() - INTERVAL '1' HOUR`);
+      await query(source, `SELECT COUNT() AS n FROM ${validateDataset(source.DATASET)} WHERE timestamp > NOW() - INTERVAL '1' HOUR`);
     } catch (e) {
       if (e instanceof Failure && e.code === "token_missing") return "missing";
       if (e instanceof Failure && e.code === "token_refused") return "refused";
+      return "unavailable";
     }
     return "working";
   };

@@ -1,8 +1,10 @@
 use super::{
-    markdown::{convert, resolve},
+    markdown::{convert, rendered_len, resolve},
     parser::decode,
-    search::search,
+    search::{search, stem},
 };
+use std::borrow::Cow;
+const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 fn md(s: &str) -> String {
     convert(s, "https://test.com/dir/page?q=1")
 }
@@ -31,6 +33,9 @@ fn url_components() {
         ("../../x", "https://test.com/x"),
         ("./é/", "https://test.com/a/é/"),
         ("javascript:alert(1)", ""),
+        ("..", "https://test.com/"),
+        ("/.", "https://test.com/"),
+        ("/..", "https://test.com/"),
     ] {
         assert_eq!(resolve(b, r), e);
     }
@@ -211,4 +216,168 @@ fn icon_links_use_aria_label_or_title() {
     let s = md("<a href='/'><svg></svg></a><a href='/a' aria-label='Home'><svg></svg></a><a href='/b' title='GitHub'><svg></svg></a>");
     assert!(s.contains("[Home](https://test.com/a)"), "{s}");
     assert!(s.contains("[GitHub](https://test.com/b)"), "{s}");
+}
+
+#[test]
+fn nested_line_prefixes_share_the_output_budget() {
+    let pre = format!("<pre>x{}x</pre>", "\n".repeat(500_000));
+    for open in ["<blockquote>".repeat(90), "<ul><li>".repeat(47)] {
+        assert!(md(&format!("{open}{pre}")).contains("\"limited\":true"));
+    }
+}
+#[test]
+fn sibling_buffers_share_the_output_budget() {
+    // Each level alone fits; only their sum exceeds the cap.
+    let base = format!("https://test.com/{}/", "p".repeat(2048));
+    let level = format!("<blockquote>{}", "<a href=x>x</a>".repeat(500));
+    assert!(convert(&level.repeat(6), &base).contains("\"limited\":true"));
+    assert!(convert(&level.repeat(2), &base).contains("> > [x]("));
+}
+#[test]
+fn table_cells_share_the_output_budget() {
+    let base = format!("https://test.com/{}/", "p".repeat(2048));
+    for cells in [
+        "<td><a href=\"x\">x</a></td>".repeat(10_000),
+        "<tr><td><a href=\"x\">x</a></td></tr>".repeat(10_000),
+    ] {
+        let s = convert(&format!("<table><tr>{cells}</table>"), &base);
+        assert!(s.contains("\"limited\":true") && s.len() <= MAX_OUTPUT);
+    }
+}
+#[test]
+fn deeply_nested_emphasis() {
+    let body = "y".repeat(50 * 1024);
+    let s = md(&format!("{}{body}{}", "<b> ".repeat(90), " </b>".repeat(90)));
+    let marks = "**".repeat(90);
+    assert!(s.contains(&format!("\"markdown\":\"{marks}{body}{marks}\"")));
+    // A link still separates itself from text before the emphasis.
+    let s = md("<p>one<b><a href=/y>two</a></b></p>");
+    assert!(s.contains("one **[two](https://test.com/y)**"), "{s}");
+}
+#[test]
+fn json_escaping_stays_bounded() {
+    for c in ["\u{1}", "\"", "\\"] {
+        let s = md(&format!("<p>{}</p>", c.repeat(1_500_000)));
+        assert!(s.len() <= MAX_OUTPUT, "{c:?}");
+        assert!(c == "\"" || s.contains("\"limited\":true"), "{c:?}");
+    }
+    let long = "\u{1}".repeat(1_500_000);
+    let s = md(&format!(
+        "<title>{long}</title><meta name=description content='{long}'><meta property=og:image content='/{}'><p>hi",
+        "i".repeat(4096)
+    ));
+    assert!(s.len() < 64 * 1024 && s.contains("\"markdown\":\"hi\""));
+    assert!(s.contains("\"image\":\"\""));
+}
+#[test]
+fn first_non_empty_metadata_wins() {
+    let s = md("<meta name=description content=''><meta name=description content=real><meta property=og:image content=/pic><link rel=canonical href=/real><meta name=description content=''><meta property=og:image content=''><link rel=canonical href=''><p>hi");
+    for t in [
+        "\"description\":\"real\"",
+        "\"image\":\"https://test.com/pic\"",
+        "\"canonical\":\"https://test.com/real\"",
+    ] {
+        assert!(s.contains(t), "{s}");
+    }
+    assert!(md("<link rel=canonical href=''>").contains("\"canonical\":\"https://test.com/dir/page?q=1\""));
+}
+#[test]
+fn quotes_inside_unquoted_attributes() {
+    for tag in ["<div title=it's>", "<div title=a='b>", "<div title = 'a>b'>"] {
+        let s = md(&format!("{tag}hi</div><p>after</p>"));
+        assert!(s.contains("\"markdown\":\"hi\\n\\nafter\""), "{s}");
+    }
+}
+#[test]
+fn omitted_table_end_tags() {
+    for (html, b) in [
+        ("<table><tr><td>A<td>B<tr><td>C<td>D</table>", "B"),
+        ("<table><thead><tr><th>A<th><b>B<tbody><tr><td><p>C<td>D</table>", "**B**"),
+    ] {
+        let s = md(html);
+        assert!(s.contains(&format!("| A | {b} |\\n| --- | --- |\\n| C | D |\"")), "{s}");
+    }
+    // A nested table must not close the cell that contains it.
+    let s = md("<table><tr><td>A<table><tr><td>in</table><td>B</table>");
+    assert!(s.contains("in \\\\| \\\\| --- \\\\| | B |"), "{s}");
+}
+#[test]
+fn svg_raw_text_does_not_close_svg() {
+    for inner in [
+        "<script>var s=\"</svg>\";</script>",
+        "<style>/*</svg>*/</style>",
+        "<![CDATA[</svg>]]>",
+        "<!--</svg>-->",
+        "<style/>",
+    ] {
+        let s = md(&format!(
+            "<main><svg>{inner}<p>LEAK</p></svg><p>real</p></main>"
+        ));
+        assert!(s.contains("\"markdown\":\"real\""), "{s}");
+    }
+}
+#[test]
+fn search_links_balance_brackets() {
+    let s = search("- [a](https://example.com/x(1)): desc", "desc", 1);
+    assert!(s.contains("- [a](https://example.com/x%281%29) — desc\n"), "{s}");
+    let s = search("- [a] more text [b](https://example.com/b) hello", "hello", 1);
+    assert!(s.contains("\\[a\\] more text b hello\n"), "{s}");
+    let s = search("- [f[0]](https://example.com/f): see [g](/g(2)) now", "now", 1);
+    assert!(s.contains("- [f\\[0\\]](https://example.com/f) — see g now\n"), "{s}");
+}
+#[test]
+fn stem_borrows() {
+    for (word, stemmed) in [("pricing", "pric"), ("stopped", "stop"), ("teams", "team"), ("the", "the"), ("café", "café")] {
+        assert!(matches!(stem(word), Cow::Borrowed(s) if s == stemmed), "{word}");
+    }
+    assert_eq!(stem("queries"), "query");
+}
+#[test]
+fn search_snippet_stops_early_on_unclosed_brackets() {
+    let brackets = "[".repeat(100_000);
+    let expected = format!(" — {}…\n", "\\[".repeat(200));
+    let started = std::time::Instant::now();
+    for body in [
+        format!("{brackets} needle"),
+        format!("{brackets} needle{}", "]".repeat(100_000)),
+    ] {
+        let s = search(&format!("# T\n{body}"), "needle", 1);
+        assert!(s.ends_with(&expected), "{}", s.len());
+    }
+    // The unbounded scan took 400M steps here.
+    assert!(started.elapsed().as_secs() < 2);
+}
+#[test]
+fn search_snippet_truncation_boundary() {
+    for (body, snippet) in [
+        (format!("- : *needle*  {}", "x".repeat(193)), format!("needle {}\n", "x".repeat(193))),
+        (format!("needle {}", "x".repeat(194)), format!("needle {}…\n", "x".repeat(193))),
+        (format!("needle {} y", "x".repeat(192)), format!("needle {}…\n", "x".repeat(192))),
+        ("needle [[a](/b) [](/c) [d](/e)".into(), "needle \\[a d\n".into()),
+    ] {
+        let s = search(&format!("# T\n{body}"), "needle", 1);
+        assert!(s.ends_with(&format!(" — {snippet}")), "{s}");
+    }
+}
+#[test]
+fn escaping_stays_within_the_output_budget() {
+    let mib = 1024 * 1024;
+    let spaces = " ".repeat(2 * mib);
+    let stars = "*".repeat(2 * mib);
+    let ticks = "\x60".repeat(2 * mib);
+    for html in [
+        format!("<a href=\"/{spaces}x\">x</a>"),
+        format!("<img alt=x src=\"/{spaces}x\">"),
+        format!("<p>x{stars}</p>"),
+        format!("<p>{stars}{stars}</p>"),
+        format!("<img src=/x alt=\"{stars}{stars}\">"),
+        format!("<a href=/x title=\"{stars}{stars}\"></a>"),
+        format!("<pre>{ticks}</pre>"),
+        format!("<code>{ticks}</code>"),
+    ] {
+        let name = &html[..12];
+        assert!(md(&html).contains("\"limited\":true"), "{name}");
+        // The check runs per character, so only a few closing bytes may follow it.
+        assert!(rendered_len(&html) <= MAX_OUTPUT + 16, "{name}");
+    }
 }

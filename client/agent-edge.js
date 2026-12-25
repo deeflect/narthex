@@ -1,8 +1,10 @@
 const decoder = new TextDecoder();
 const staticAssetExt = /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|json|xml|rss|atom|webmanifest|ics)$/i;
 const nonPage404Ext = /\.(?:php|env|bak|sql|yml|yaml|toml|ini|log|txt|xml|json|js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf|zip|gz|br|wasm|glb|gltf|webmanifest|ics)$/i;
-const protectedSegment = /^(?:api|admin|auth|account|app)$/i;
-function isProtectedPath(pathname) {
+const protectedSegment = /^(?:api|admin|auth|account|app)(?:\.md)?$/i;
+// Origins may fold case, merge slashes, read \ as /, decode %XX or resolve dot segments, so match the path they would route.
+export function routed(pathname) {
+    // Decode ASCII escapes one by one: a malformed %XX elsewhere must not hide a %61pi prefix.
     const decoded = pathname.replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
     const stack = [];
     for (const seg of decoded.split(/[/\\]+/)) {
@@ -11,60 +13,80 @@ function isProtectedPath(pathname) {
         else if (seg && seg !== '.')
             stack.push(seg);
     }
-    return protectedSegment.test(stack[0] ?? '');
+    return stack;
 }
-function splitHeader(value, sep) {
-    const out = [];
-    let start = 0;
-    let quoted = false;
+export function isProtectedPath(pathname) {
+    return protectedSegment.test(routed(pathname)[0] ?? '');
+}
+export function isWellKnown(pathname) {
+    return routed(pathname)[0]?.toLowerCase() === '.well-known';
+}
+export function noTransform(res) {
+    return /(?:^|,)\s*no-transform\s*(?:,|$)/i.test(res.headers.get('Cache-Control') ?? '');
+}
+// RFC 9110 lists can contain quoted strings with commas and escaped quotes.
+function split(value, separator) {
+    const parts = [];
+    let start = 0, quoted = false;
     for (let i = 0; i < value.length; i++) {
         const c = value[i];
         if (quoted && c === '\\')
             i++;
         else if (c === '"')
             quoted = !quoted;
-        else if (!quoted && c === sep) {
-            out.push(value.slice(start, i));
+        else if (!quoted && c === separator) {
+            parts.push(value.slice(start, i));
             start = i + 1;
         }
     }
     if (!quoted)
-        out.push(value.slice(start));
-    return out;
+        parts.push(value.slice(start));
+    return parts;
 }
-function wantsMarkdown(accept) {
-    if (!accept)
-        return false;
-    const weights = new Map();
-    for (const range of splitHeader(accept, ',')) {
-        const [media, ...params] = splitHeader(range, ';');
-        const type = media?.trim().toLowerCase();
-        if (!type || !['text/markdown', 'text/html', 'text/*', '*/*'].includes(type))
+const token = /^[!#$%&'*+\-.^_\x60|~0-9A-Za-z]+$/;
+const quotedValue = /^"(?:[\t !#-\[\]-~\x80-\xff]|\\[\t !-~\x80-\xff])*"$/;
+function quality(params) {
+    let weight;
+    for (const param of params) {
+        if (!param.trim())
             continue;
-        let q;
-        let ok = true;
-        for (const p of params) {
-            if (!p.trim())
-                continue;
-            const m = /^([^\s=]+)=(.+)$/.exec(p.trim());
-            if (!m) {
-                ok = false;
-                break;
-            }
-            if (m[1].toLowerCase() === 'q') {
-                if (q !== undefined || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(m[2])) {
-                    ok = false;
-                    break;
-                }
-                q = Number(m[2]);
-            }
+        const match = /^([^\s=]+)=(.+)$/.exec(param.trim());
+        if (!match || !token.test(match[1]))
+            return undefined;
+        const [, name, val] = match;
+        if (name.toLowerCase() === 'q') {
+            if (weight !== undefined || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val))
+                return undefined;
+            weight = Number(val);
         }
-        if (ok)
-            weights.set(type, Math.max(weights.get(type) ?? 0, q ?? 1));
+        else if (!token.test(val) && !quotedValue.test(val))
+            return undefined;
     }
-    const md = weights.get('text/markdown') ?? 0;
+    return weight ?? 1;
+}
+export function mediaWeights(value, targets) {
+    const weights = new Map();
+    if (!value)
+        return weights;
+    const set = new Set(targets);
+    for (const range of split(value, ',')) {
+        const [media, ...params] = split(range, ';');
+        const type = media?.trim().toLowerCase();
+        if (!type || !set.has(type))
+            continue;
+        const q = quality(params);
+        if (q !== undefined)
+            weights.set(type, Math.max(weights.get(type) ?? 0, q));
+    }
+    return weights;
+}
+export function acceptsMarkdown(value) {
+    if (!value)
+        return false;
+    const weights = mediaWeights(value, ['text/markdown', 'text/html', 'text/*', '*/*']);
+    const markdown = weights.get('text/markdown') ?? 0;
     const html = weights.get('text/html') ?? weights.get('text/*') ?? weights.get('*/*') ?? 0;
-    return md > 0 && md >= html;
+    return markdown > 0 && markdown >= html;
 }
 function withVaryAccept(res) {
     const vary = (res.headers.get('Vary') ?? '')
@@ -79,8 +101,10 @@ function withVaryAccept(res) {
 }
 // Use a clone for conversions so oversized or unsupported pages can pass through intact.
 export async function limitedBytes(res, maxBytes = 2 * 1024 * 1024) {
-    if (Number(res.headers.get('Content-Length')) > maxBytes)
+    if (Number(res.headers.get('Content-Length')) > maxBytes) {
+        void res.body?.cancel().catch(() => { });
         return null;
+    }
     const reader = res.body?.getReader();
     if (!reader)
         return new Uint8Array(0);
@@ -131,10 +155,28 @@ export function privateResponse(req, res) {
     copy.headers.set('Cache-Control', 'private, no-store');
     return copy;
 }
-async function publicText(handler, url, path, type) {
+// A service binding cannot tell whether an older Worker has a method until the call fails.
+async function optional(call) {
     try {
-        const res = await handler(new Request(new URL(path, url), { redirect: 'manual' }));
-        if (res.status === 200 && type.test(res.headers.get('Content-Type') ?? ''))
+        return await call();
+    }
+    catch {
+        return undefined;
+    }
+}
+async function isPrivate(edge, url) {
+    return (isProtectedPath(url.pathname) ||
+        isWellKnown(url.pathname) ||
+        (await optional(() => edge.isProtected?.(url.href))) === true);
+}
+async function publicText(handler, url, path, type, transform = false) {
+    try {
+        const target = new URL(path, url);
+        // A path like //host/x resolves to another origin.
+        if (target.origin !== url.origin)
+            return null;
+        const res = await handler(new Request(target, { redirect: 'manual' }));
+        if (res.status === 200 && type.test(res.headers.get('Content-Type') ?? '') && !(transform && noTransform(res)))
             return await limitedText(res);
         void res.body?.cancel().catch(() => { });
     }
@@ -149,7 +191,7 @@ export async function recover404(request, original, edge, next, corpus, publicSo
     const isMd = url.pathname.endsWith('.md') &&
         url.pathname !== '/auth.md' &&
         url.pathname !== '/.md' &&
-        !url.pathname.startsWith('/.well-known/');
+        !isWellKnown(url.pathname);
     const wantsMd = /text\/markdown/i.test(request.headers.get('Accept') ?? '');
     if (url.pathname !== '/llms.txt' && !isMd && (!wantsMd || nonPage404Ext.test(url.pathname))) {
         return original;
@@ -205,6 +247,11 @@ export async function recover404(request, original, edge, next, corpus, publicSo
             if (target.origin !== url.origin || target.username || target.password)
                 break;
             void res.body?.cancel().catch(() => { });
+            // The visitor's credentials go along, so never fetch a page the site keeps private.
+            if (await isPrivate(edge, target)) {
+                res = new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+                break;
+            }
             canonical = target;
         }
         if (res.status !== 404) {
@@ -238,7 +285,11 @@ export async function withAgentEdge(request, env, next, opts = {}) {
     const meta = requestMeta(request);
     const corpus = async () => {
         const handler = env.ASSETS ? env.ASSETS.fetch.bind(env.ASSETS) : next;
-        for (const path of opts.corpusPaths ?? ['/llms-full.txt', '/llms.txt']) {
+        const paths = await optional(() => edge.corpusPaths?.(url.href));
+        // The answer is cached. If another isolate gets the call, null makes the Worker load the corpus itself.
+        if (paths && !paths.length)
+            return null;
+        for (const path of opts.corpusPaths ?? paths ?? ['/llms-full.txt', '/llms.txt']) {
             const text = await publicText(handler, url, path, /^text\/(?:plain|markdown|x-markdown)(?:;|$)/i);
             if (text?.trim() && !/^\s*(?:<!doctype html|<html\b)/i.test(text))
                 return text;
@@ -258,14 +309,14 @@ export async function withAgentEdge(request, env, next, opts = {}) {
                     needsCorpus = true;
                 if (rpc?.method === 'tools/call' && rpc.params?.name === 'read_page' && typeof rpc.params.arguments?.path === 'string') {
                     const raw = rpc.params.arguments.path.trim();
-                    const target = raw.startsWith('http://') || raw.startsWith('https://')
+                    const target = /^https?:\/\//i.test(raw)
                         ? new URL(raw)
                         : new URL(raw.startsWith('/') ? raw : '/' + raw, url.origin);
                     if (target.origin === url.origin &&
                         !target.username &&
                         !target.password &&
-                        !target.pathname.startsWith('/.well-known/') &&
-                        !isProtectedPath(target.pathname)) {
+                        !target.pathname.startsWith('//') &&
+                        !(await isPrivate(edge, target))) {
                         const localHandler = env.ASSETS
                             ? async (r) => {
                                 const res = await next(r);
@@ -275,7 +326,7 @@ export async function withAgentEdge(request, env, next, opts = {}) {
                                 return env.ASSETS.fetch(r);
                             }
                             : next;
-                        const html = await publicText(localHandler, url, target.pathname + target.search, /^text\/html\b/i);
+                        const html = await publicText(localHandler, url, target.href, /^text\/html\b/i, true);
                         if (html !== null)
                             pageHtml = { url: target.href, html };
                     }
@@ -286,8 +337,10 @@ export async function withAgentEdge(request, env, next, opts = {}) {
             }
         }
         const res = await edge.mcp(url.href, request.method, bodyText, needsCorpus ? await corpus() : null, meta, pageHtml);
-        if (res.status !== 404)
+        if (res.status !== 404) {
+            void request.body?.cancel().catch(() => { });
             return res;
+        }
     }
     if (url.pathname === '/.well-known/ask' && edge.ask) {
         if (request.method === 'POST' && request.bodyUsed)
@@ -295,12 +348,14 @@ export async function withAgentEdge(request, env, next, opts = {}) {
         const bodyText = request.method === 'POST' ? await limitedText(request.clone(), 16384) : '';
         const hasQuery = request.method === 'POST' || Boolean(url.searchParams.get('q')?.trim() || url.searchParams.get('query')?.trim());
         const res = await edge.ask(url.href, request.method, request.headers.get('Accept'), bodyText, hasQuery ? await corpus() : null, meta);
-        if (res.status !== 404)
+        if (res.status !== 404) {
+            void request.body?.cancel().catch(() => { });
             return res;
+        }
     }
     if (!['GET', 'HEAD'].includes(request.method))
         return next(request);
-    if (request.method === 'HEAD' && (url.pathname === '/.well-known/search' || url.pathname === '/llms.txt')) {
+    if (request.method === 'HEAD' && (url.pathname === '/.well-known/search' || url.pathname === '/llms.txt' || url.pathname === '/robots.txt')) {
         const get = new Request(request, { method: 'GET' });
         return headOnly(await withAgentEdge(get, env, next, opts));
     }
@@ -309,12 +364,12 @@ export async function withAgentEdge(request, env, next, opts = {}) {
     if (url.pathname === '/agents.md' || url.pathname === '/mcp/server-card') {
         const known = await edge.wellKnown(url.href, meta);
         if (known)
-            return request.method === 'HEAD' ? new Response(null, known) : known;
+            return request.method === 'HEAD' ? headOnly(known) : known;
     }
     if (url.pathname.startsWith('/.well-known/')) {
         const known = await edge.wellKnown(url.href, meta);
         if (known)
-            return request.method === 'HEAD' ? new Response(null, known) : known;
+            return request.method === 'HEAD' ? headOnly(known) : known;
         if (url.pathname === '/.well-known/search' && request.method === 'GET') {
             const text = url.searchParams.get('q')?.trim() ? await corpus() : '';
             const result = await edge.search(url.href, text, meta);
@@ -339,8 +394,8 @@ export async function withAgentEdge(request, env, next, opts = {}) {
             nextUrl.origin === url.origin &&
             nextUrl.pathname === url.pathname + '/' &&
             nextUrl.search === url.search &&
-            !isProtectedPath(nextUrl.pathname)) {
-            if (wantsMarkdown(accept)) {
+            !(await isPrivate(edge, nextUrl))) {
+            if (acceptsMarkdown(accept)) {
                 void res.body?.cancel().catch(() => { });
                 const headers = new Headers(request.headers);
                 headers.set('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8');
@@ -361,7 +416,7 @@ export async function withAgentEdge(request, env, next, opts = {}) {
                 (url.pathname.endsWith('.md') &&
                     url.pathname !== '/auth.md' &&
                     url.pathname !== '/.md' &&
-                    !url.pathname.startsWith('/.well-known/')))) {
+                    !isWellKnown(url.pathname)))) {
             const asset = await env.ASSETS.fetch(request);
             if (asset.status !== 404 &&
                 !(asset.ok && /^text\/html\b/i.test(asset.headers.get('Content-Type') ?? ''))) {

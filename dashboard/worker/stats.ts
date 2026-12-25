@@ -3,10 +3,11 @@ import type { Agents, Bucket, Kpi, Period, Purpose, SiteRow, Stats } from "../sr
 
 const hour = 3_600_000;
 export const kinds = ["ai_crawler", "markdown", "ai_referral", "not_found_recovery"];
-export const shape: Record<Period, { hours: number; bucket: number; weight: number; trend: number }> = {
-  "24h": { hours: 24, bucket: 1, weight: 3, trend: 2 },
-  "7d": { hours: 168, bucket: 4, weight: 24, trend: 12 },
-  "30d": { hours: 720, bucket: 24, weight: 72, trend: 48 },
+/** All in hours. `every` is the step of the rows behind each site's trend: 1 to 23, or a whole day. */
+export const shape: Record<Period, { hours: number; bucket: number; weight: number; trend: number; every: number }> = {
+  "24h": { hours: 24, bucket: 1, weight: 3, trend: 2, every: 1 },
+  "7d": { hours: 168, bucket: 4, weight: 24, trend: 12, every: 4 },
+  "30d": { hours: 720, bucket: 24, weight: 72, trend: 48, every: 24 },
 };
 /** n = events, h/m = HTML and Markdown bytes. Analytics Engine sends whole numbers as strings. */
 export interface Row {
@@ -20,21 +21,34 @@ export interface Row {
   m?: number | string;
 }
 /** Agents first counted later than the rest, so weeks stay comparable. */
-export type Added = { at: number; actors: Set<string>; prefixes: string[] } | null;
+type Batch = { at: number; actors: Set<string>; prefixes: string[] };
+export type Added = Batch[] | null;
 export function parseAdded(value = ""): Added {
-  const [at, ...raw] = value.trim().split(/\s+/);
-  const time = Date.parse(at);
-  if (!Number.isFinite(time) || !raw.length) return null;
-  const actors = new Set<string>();
-  const prefixes: string[] = [];
-  for (const item of raw) {
-    if (item.endsWith("*") && item.length > 1) prefixes.push(item.slice(0, -1));
-    else actors.add(item);
+  const batches: Batch[] = [];
+  for (const part of value.split(";")) {
+    const [at, ...raw] = part.trim().split(/\s+/);
+    const time = Date.parse(at);
+    if (!Number.isFinite(time) || !raw.length) continue;
+    const actors = new Set<string>();
+    const prefixes: string[] = [];
+    for (const item of raw) {
+      if (item.endsWith("*") && item.length > 1) prefixes.push(item.slice(0, -1));
+      else actors.add(item);
+    }
+    if (actors.size || prefixes.length) batches.push({ at: time, actors, prefixes });
   }
-  return actors.size || prefixes.length ? { at: time, actors, prefixes } : null;
+  return batches.length ? batches.sort((a, b) => a.at - b.at) : null;
 }
 
-const utc = (t: string) => Date.parse(t.replace(" ", "T") + "Z");
+/** Reads Analytics Engine times. Make one per answer: thousands of rows share a few hundred hours. */
+function times() {
+  const seen = new Map<string, number>();
+  return (t: string) => {
+    let ms = seen.get(t);
+    if (ms === undefined) seen.set(t, (ms = Date.parse(t.replace(" ", "T") + "Z")));
+    return ms;
+  };
+}
 const sum = (rows: Row[], k: string, f: "n" | "h" | "m" = "n") => rows.reduce((s, r) => (r.k === k ? s + Number(r[f] ?? 0) : s), 0);
 const smaller = (h: number, m: number) => (h ? 100 * (1 - m / h) : 0);
 function group<T>(rows: T[], key: (r: T) => string | undefined, n: (r: T) => number) {
@@ -84,6 +98,20 @@ function floorLocal(ms: number, hours: number, off: (ms: number) => number, orig
   return first + Math.floor((ms - first) / size) * size;
 }
 
+/** Families that began to be counted. A wildcard stands for one agent until its first visit says which. */
+function countAdded(batches: Batch[], visits: Row[]) {
+  const actors = new Set<string>();
+  const prefixes = new Set<string>();
+  for (const b of batches) {
+    for (const a of b.actors) actors.add(a);
+    for (const p of b.prefixes) prefixes.add(p);
+  }
+  const list = [...prefixes];
+  const wild = visits.map((r) => r.a).filter((a) => list.some((p) => a.startsWith(p)));
+  const unseen = list.filter((p) => !wild.some((a) => a.startsWith(p)));
+  return new Set([...actors, ...wild].map((a) => familyOf(a) ?? a)).size + unseen.length;
+}
+
 export interface Input {
   period: Period;
   tz: string;
@@ -105,9 +133,25 @@ export interface Input {
 }
 
 const change = (now: number, before: number) => (before ? 100 * (now / before - 1) : null);
-function trendOf(rows: Row[], start: number, hours: number, bins: number, pick: (r: Row) => number) {
+function trendOf(rows: Row[], utc: (t: string) => number, start: number, hours: number, bins: number, pick: (r: Row) => number) {
   const out = Array<number>(bins).fill(0);
   for (const r of rows) out[Math.max(0, Math.min(bins - 1, Math.floor(((utc(r.t!) - start) * bins) / (hours * hour))))] += pick(r);
+  return out;
+}
+/** Rows of `size` ms rarely line up with the bins, so each is shared out over the bins it covers. */
+function spread(rows: Row[], utc: (t: string) => number, start: number, end: number, size: number, bins: number) {
+  const out = Array<number>(bins).fill(0),
+    wide = (end - start) / bins;
+  for (const r of rows) {
+    const from = Math.max(start, utc(r.t!)),
+      to = Math.min(end, utc(r.t!) + size);
+    for (let at = from; at < to;) {
+      const bin = Math.floor((at - start) / wide),
+        next = Math.min(to, start + (bin + 1) * wide);
+      out[bin] += (N(r) * (next - at)) / (to - from);
+      at = next;
+    }
+  }
   return out;
 }
 /** Pick one canonical display host per site group so www. and bare hosts merge cleanly. */
@@ -128,14 +172,26 @@ function hostMap(totals: Row[], registered: string[], same: (host: string) => st
   for (const h of registered) if (!canonical.has(same(h))) canonical.set(same(h), h);
   return (host: string) => canonical.get(same(host)) ?? host;
 }
-export function allHosts(totals: Row[], registered: string[], same: (host: string) => string) {
-  const canon = hostMap(totals, registered, same);
+/** Rows of each site, under its display host. */
+function byHost(rows: Row[], canon: (host: string) => string) {
+  const out = new Map<string, Row[]>();
+  for (const r of rows) {
+    if (!r.host) continue;
+    const host = canon(r.host),
+      mine = out.get(host);
+    if (mine) mine.push(r);
+    else out.set(host, [r]);
+  }
+  return out;
+}
+function allHosts(totals: Row[], registered: string[], same: (host: string) => string, canon: (host: string) => string) {
   const seen = group(
     totals.filter((r) => r.k === "ai_crawler"),
     (r) => (r.host ? canon(r.host) : undefined),
     N,
   );
-  for (const [host] of group(totals, (r) => (r.host ? canon(r.host) : undefined), N)) if (!seen.some(([h]) => h === host)) seen.push([host, 0]);
+  const visited = new Set(seen.map(([h]) => h));
+  for (const [host] of group(totals, (r) => (r.host ? canon(r.host) : undefined), N)) if (!visited.has(host)) seen.push([host, 0]);
   const have = new Set(seen.map(([h]) => same(h)));
   return [...seen, ...registered.filter((h) => !have.has(same(h))).map((h) => [h, 0] as [string, number])];
 }
@@ -144,15 +200,18 @@ export function buildStats(input: Input): Stats {
   const { period, end, hours, totals, prev, paths, added, tz } = input;
   const s = shape[period],
     start = end - s.hours * hour,
+    // Charts begin at the first whole hour, so an `end` inside an hour adds no extra column.
+    first = Math.ceil(start / hour) * hour,
+    utc = times(),
     off = clock(tz);
   const of = (k: string) => (r: Row) => (r.k === k ? N(r) : 0);
   const bins = Math.round(s.hours / s.trend);
-  const trend = (k: string) => trendOf(hours, start, s.hours, bins, of(k));
+  const trend = (k: string) => trendOf(hours, utc, start, s.hours, bins, of(k));
   const count = (k: string): Kpi => ({ value: sum(totals, k), change: change(sum(totals, k), sum(prev, k)), trend: trend(k) });
 
   // Agents that were not counted for the whole of both periods would fake a rise.
-  const late = added && added.at > start - s.hours * hour ? added : null;
-  const isLate = (a: string) => !!late && (late.actors.has(a) || late.prefixes.some((p) => a.startsWith(p)));
+  const late = (added ?? []).filter((b) => b.at > start - s.hours * hour);
+  const isLate = (a: string) => late.some((b) => b.actors.has(a) || b.prefixes.some((p) => a.startsWith(p)));
   const old = (rows: Row[]) =>
     sum(
       rows.filter((r) => !isLate(r.a)),
@@ -165,8 +224,8 @@ export function buildStats(input: Input): Stats {
   const ph = sum(prev, "markdown", "h"),
     pm = sum(prev, "markdown", "m");
   const md = hours.filter((r) => r.k === "markdown");
-  const th = trendOf(md, start, s.hours, 7, (r) => Number(r.h)),
-    tm = trendOf(md, start, s.hours, 7, (r) => Number(r.m));
+  const th = trendOf(md, utc, start, s.hours, 7, (r) => Number(r.h)),
+    tm = trendOf(md, utc, start, s.hours, 7, (r) => Number(r.m));
 
   const buckets = new Map<number, Bucket>(),
     weight = new Map<number, { t: string; html: number; md: number }>();
@@ -175,8 +234,11 @@ export function buildStats(input: Input): Stats {
     if (!v) map.set(at, (v = make(new Date(at).toISOString())));
     return v;
   };
+  // The last 24 hours count from their own start: local three-hour bars would show one label twice.
+  const floor = (ms: number, size: number) =>
+    period === "24h" ? first + Math.floor((ms - first) / (size * hour)) * size * hour : floorLocal(ms, size, off, first);
   const bucket = (ms: number) =>
-    slot(buckets, floorLocal(ms, s.bucket, off, start), (t) => ({
+    slot(buckets, floor(ms, s.bucket), (t) => ({
       t,
       answering: 0,
       search: 0,
@@ -187,23 +249,24 @@ export function buildStats(input: Input): Stats {
       html: 0,
       md: 0,
     }));
-  const weigh = (ms: number) => slot(weight, floorLocal(ms, s.weight, off, start), (t) => ({ t, html: 0, md: 0 }));
-  for (let ms = start; ms < end; ms += hour) {
+  const weigh = (ms: number) => slot(weight, floor(ms, s.weight), (t) => ({ t, html: 0, md: 0 }));
+  for (let ms = first; ms < end; ms += hour) {
     bucket(ms);
     weigh(ms);
   }
   const heat = period === "24h" ? null : Array.from({ length: 7 }, () => Array<number>(24).fill(0));
   for (const r of hours) {
     const ms = utc(r.t!),
-      b = bucket(ms),
       n = N(r);
-    if (r.k === "ai_crawler") {
-      b[purposeOf(r.a)] += n;
-      if (heat) {
-        const local = new Date(ms + off(ms));
-        heat[(local.getUTCDay() + 6) % 7][local.getUTCHours()] += n;
-      }
-    } else if (r.k === "markdown") {
+    if (heat && r.k === "ai_crawler") {
+      const local = new Date(ms + off(ms));
+      heat[(local.getUTCDay() + 6) % 7][local.getUTCHours()] += n;
+    }
+    // The cut-off hour before the first column.
+    if (ms < first) continue;
+    const b = bucket(ms);
+    if (r.k === "ai_crawler") b[purposeOf(r.a)] += n;
+    else if (r.k === "markdown") {
       b.markdown += n;
       b.html += Number(r.h);
       b.md += Number(r.m);
@@ -238,19 +301,22 @@ export function buildStats(input: Input): Stats {
     }
   }
   const back = totals.filter((r) => r.k === "ai_referral");
-  const hosts = allHosts(totals, input.registered, input.same);
+  const hosts = allHosts(totals, input.registered, input.same, canon),
+    rowsOf = byHost(totals, canon);
   const look = hosts
     .flatMap(([host]) => {
-      const rows = totals.filter((r) => r.host && canon(r.host) === host),
+      const rows = rowsOf.get(host) ?? [],
         htmlBytes = sum(rows, "markdown", "h"),
+        missing = sum(rows, "not_found_recovery"),
         small = smaller(htmlBytes, sum(rows, "markdown", "m"));
       const out: Stats["look"] = [];
       if (sum(rows, "markdown") >= 20 && htmlBytes > 0 && small < 67) out.push({ host, reason: "small", value: small });
-      if (sum(rows, "not_found_recovery") >= 20) out.push({ host, reason: "missing", value: sum(rows, "not_found_recovery") });
+      if (missing >= 20) out.push({ host, reason: "missing", value: missing });
       return out;
     })
     .sort((a, b) => (a.reason === b.reason ? (a.reason === "small" ? a.value - b.value : b.value - a.value) : a.reason === "small" ? -1 : 1));
 
+  const inWindow = (added ?? []).filter((b) => b.at > start && b.at < end);
   const stats: Stats = {
     period,
     tz,
@@ -266,10 +332,7 @@ export function buildStats(input: Input): Stats {
     },
     bucketHours: s.bucket,
     buckets: [...buckets].sort((a, b) => a[0] - b[0]).map(([, b]) => b),
-    counted:
-      added && added.at > start && added.at < end
-        ? { at: new Date(added.at).toISOString(), agents: new Set([...added.actors].map((a) => familyOf(a) ?? a)).size }
-        : null,
+    counted: inWindow.length ? { at: new Date(inWindow[0].at).toISOString(), agents: countAdded(inWindow, visitsRows) } : null,
     flow: [...flow.values()].sort((a, b) => b.n - a.n),
     heat,
     weightHours: s.weight,
@@ -303,22 +366,19 @@ export function buildSites(totals: Row[], trends: Row[], end: number, period: Pe
   const s = shape[period],
     start = end - s.hours * hour,
     bins = Math.round(s.hours / s.trend),
-    canon = hostMap(totals, registered, same);
-  return allHosts(totals, registered, same).map(([host, visits]) => {
-    const rows = totals.filter((r) => r.host && canon(r.host) === host),
-      pages = sum(rows, "markdown");
+    utc = times(),
+    canon = hostMap(totals, registered, same),
+    rowsOf = byHost(totals, canon),
+    trendsOf = byHost(trends, canon);
+  return allHosts(totals, registered, same, canon).map(([host, visits]) => {
+    const rows = rowsOf.get(host) ?? [],
+      htmlBytes = sum(rows, "markdown", "h");
     return {
       host,
       visits,
-      markdown: pages,
-      trend: trendOf(
-        trends.filter((r) => r.host && canon(r.host) === host),
-        start,
-        s.hours,
-        bins,
-        N,
-      ),
-      smaller: pages ? smaller(sum(rows, "markdown", "h"), sum(rows, "markdown", "m")) : null,
+      markdown: sum(rows, "markdown"),
+      trend: spread(trendsOf.get(host) ?? [], utc, start, end, s.every * hour, bins),
+      smaller: htmlBytes > 0 ? smaller(htmlBytes, sum(rows, "markdown", "m")) : null,
       sentBack: sum(rows, "ai_referral"),
       missing: sum(rows, "not_found_recovery"),
     };
@@ -328,6 +388,7 @@ export function buildSites(totals: Row[], trends: Row[], end: number, period: Pe
 export function buildAgents(hours: Row[], totals: Row[], end: number, period: Period): Agents {
   const s = shape[period],
     start = end - s.hours * hour,
+    utc = times(),
     bins = Math.round(s.hours / s.trend);
   const rows = new Map<string, Agents["rows"][number]>();
   const row = (agent: string) => {
@@ -349,7 +410,7 @@ export function buildAgents(hours: Row[], totals: Row[], end: number, period: Pe
   return {
     purposes: (["answering", "search", "training"] as Purpose[]).map((purpose) => {
       const mine = visits.filter((r) => purposeOf(r.a) === purpose);
-      return { purpose, n: mine.reduce((t, r) => t + N(r), 0), trend: trendOf(mine, start, s.hours, bins, N) };
+      return { purpose, n: mine.reduce((t, r) => t + N(r), 0), trend: trendOf(mine, utc, start, s.hours, bins, N) };
     }),
     rows: [...rows.values()].sort((a, b) => all(b) - all(a)),
     unnamed,

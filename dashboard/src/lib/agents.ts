@@ -43,8 +43,17 @@ const known: Record<string, [family: string, purpose: Purpose]> = {
   "Verified:AI Search": ["Other AI", "search"],
   "Verified:AI Assistant": ["Other AI", "answering"],
 };
+const sigFamilies: [pattern: RegExp, family: string][] = [
+  [/^(?:web-bot-auth\.cloudflare-browser-rendering-[a-z0-9-]+\.workers\.dev|(?:[^.]+\.)*cloudflare\.com)$/, "Cloudflare"],
+  [/^(?:(?:[^.]+\.)*openai\.com|chatgpt\.com)$/, "OpenAI"],
+  [/^(?:(?:[^.]+\.)*anthropic\.com|claude\.ai)$/, "Anthropic"],
+  [/^(?:[^.]+\.)*perplexity\.ai$/, "Perplexity"],
+  [/^(?:[^.]+\.)*google\.com$/, "Google"],
+  [/^(?:[^.]+\.)*bing\.com$/, "Bing"],
+];
+const sigFamily = (host: string) => sigFamilies.find(([re]) => re.test(host))?.[1] ?? host;
 /** Undefined for OtherBot and Browser/Unknown. */
-export const familyOf = (actor: string): string | undefined => known[actor]?.[0] ?? (actor.startsWith("sig:") ? actor.slice(4) : undefined);
+export const familyOf = (actor: string): string | undefined => known[actor]?.[0] ?? (actor.startsWith("sig:") ? sigFamily(actor.slice(4)) : undefined);
 export const purposeOf = (actor: string): Purpose => known[actor]?.[1] ?? "search";
 
 /** People sent back: where they came from, and whose agent that is. */

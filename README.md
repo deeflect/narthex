@@ -10,12 +10,12 @@
 
 <p align="left">
   <strong>The front hall for AI agents.</strong><br />
-  One <strong>126 KB</strong> zero-dependency Rust/WASM Cloudflare Worker that serves clean Markdown, edge BM25 search, <code>/.well-known/*</code> discovery, and agent 404 recovery across 1 to 50+ sites for <strong>$0/zone</strong>.
+  One <strong>135 KB</strong> zero-dependency Rust/WASM Cloudflare Worker that serves clean Markdown, edge BM25 search, <code>/.well-known/*</code> discovery, and agent 404 recovery across 1 to 50+ sites for <strong>$0/zone</strong>.
 </p>
 
 <p align="left">
   <a href="https://narthex.sh"><img src="https://img.shields.io/badge/site-narthex.sh-1B1317?style=flat-square&labelColor=F7F5F6" alt="narthex.sh" /></a>
-  <a href="https://narthex.sh/docs"><img src="https://img.shields.io/badge/wasm-126%20KB%20·%200%20deps-1B1317?style=flat-square&labelColor=F7F5F6" alt="126 KB WASM" /></a>
+  <a href="https://narthex.sh/docs"><img src="https://img.shields.io/badge/wasm-135%20KB%20·%200%20deps-1B1317?style=flat-square&labelColor=F7F5F6" alt="135 KB WASM" /></a>
   <a href="https://narthex.sh/compare"><img src="https://img.shields.io/badge/cost-$0%2Fzone-C4006A?style=flat-square&labelColor=1B1317" alt="$0/zone" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20Commercial-1B1317?style=flat-square&labelColor=F7F5F6" alt="AGPL-3.0 + Commercial" /></a>
 </p>

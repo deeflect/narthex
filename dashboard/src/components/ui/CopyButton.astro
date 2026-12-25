@@ -88,4 +88,15 @@ const { text, worded, copied } = Astro.props;
     overflow: hidden;
     clip-path: inset(50%);
   }
+  [data-failed] .said {
+    top: 100%;
+    right: 0;
+    z-index: 1;
+    width: auto;
+    height: auto;
+    background: var(--background);
+    font-size: 14px;
+    white-space: nowrap;
+    clip-path: none;
+  }
 </style>

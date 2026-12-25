@@ -28,6 +28,13 @@ const CRAWLERS = [
   { actor: "Claude-SearchBot", weight: 1 },
   { actor: "Google-Extended", weight: 1 },
   { actor: "Applebot-Extended", weight: 1 },
+  { actor: "RiverBot", weight: 3 },
+  { actor: "Verified:AI Search", weight: 2 },
+  { actor: "DuckAssistBot", weight: 2 },
+  { actor: "ElevenlabsCrawler", weight: 1 },
+  { actor: "Amazonbot", weight: 1 },
+  { actor: "sig:web-bot-auth.cloudflare-browser-rendering-085.workers.dev", weight: 2 },
+  { actor: "sig:web-bot-auth.very-long-unknown-agent-directory-999.workers.dev", weight: 1 },
 ];
 const REFERRERS = [
   { actor: "chatgpt.com", weight: 12 },
@@ -35,7 +42,7 @@ const REFERRERS = [
   { actor: "claude.ai", weight: 2 },
   { actor: "gemini.google.com", weight: 1 },
 ];
-const PATHS = ["/", "/docs", "/pricing", "/compare", "/blog/launch", "/projects/alpha", "/[redacted]", "/robots.txt", "/llms.txt"];
+const PATHS = ["/", "/docs", "/pricing", "/compare", "/blog/launch", "/projects/alpha", "/[redacted]"];
 const MISSING = ["/old-docs", "/v1/guide", "/projects/[redacted]", "/legacy/about", "/draft/2025", "/[redacted]"];
 
 // Stable host weights: top hosts get rich traffic; minimal.example.com stays quiet.
@@ -56,16 +63,19 @@ const hash = (a, b, c) => {
 const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 const parseSqlTime = (s) => Date.parse(s.replace(" ", "T") + "Z");
 
-function parseQuery(sql) {
+export function parseQuery(sql) {
   const times = [...sql.matchAll(/toDateTime\('([^']+)'\)/g)].map((m) => parseSqlTime(m[1]));
-  const site = sql.match(/blob1 = '([^']+)'/)?.[1] ?? null;
+  const m = sql.match(/blob1 (?:= '([^']+)'|IN \('([^']+)'(?:,\s*'[^']+')?\))/);
+  const site = m?.[1] ?? m?.[2] ?? null;
   const isProbe = /SELECT\s+COUNT\(\)/i.test(sql);
   const isHours = /GROUP BY t, a, k/i.test(sql);
   const isTotals = /GROUP BY host, a, k/i.test(sql);
   const isPaths = /GROUP BY host, path/i.test(sql);
   const isMissing = /GROUP BY path/i.test(sql) && !isPaths;
   const isTrends = /GROUP BY t, host/i.test(sql);
+  const [, size, unit] = sql.match(/toStartOfInterval\(timestamp, INTERVAL '(\d+)' (HOUR|DAY)\)/) ?? [];
   return {
+    every: Number(size ?? 1) * (unit === "DAY" ? 24 : 1),
     start: times[0] ?? Date.now() - 168 * HOUR,
     end: times[1] ?? Date.now(),
     site,
@@ -133,22 +143,26 @@ function generateEvents(start, end, onlySite) {
   return rows;
 }
 
-function answerSql(sql) {
+export function answerSql(sql) {
   const q = parseQuery(sql);
   if (q.kind === "probe") return [{ n: "42" }];
   if (q.kind === "paths") {
     const targetHosts = q.site ? [q.site] : hosts;
     const out = [];
+    let unnamed = 0;
     for (let hi = 0; hi < targetHosts.length; hi++) {
       const host = targetHosts[hi];
       const hs = hostScale(host);
       if (hs === 0) continue;
       for (let pi = 0; pi < PATHS.length; pi++) {
         const n = Math.max(1, Math.round(hs * (PATHS.length - pi) * 18));
-        out.push({ host, path: PATHS[pi], n: String(n) });
+        if (PATHS[pi] === "/[redacted]") unnamed += n;
+        else out.push({ host, path: PATHS[pi], n: String(n) });
       }
     }
-    return out.sort((a, b) => Number(b.n) - Number(a.n)).slice(0, 5000);
+    out.sort((a, b) => Number(b.n) - Number(a.n));
+    if (unnamed) out.unshift({ host: "", path: "[redacted]", n: String(unnamed) });
+    return out.slice(0, 5000).map((r) => ({ ...r, unnamed: r.host ? "0" : "1" }));
   }
   if (q.kind === "missing") {
     const hs = q.site ? hostScale(q.site) : 6;
@@ -185,8 +199,10 @@ function answerSql(sql) {
     const acc = new Map();
     for (const e of events) {
       if (e.k !== "ai_crawler") continue;
-      const key = `${e.t}\0${e.host}`;
-      const cur = acc.get(key) ?? { t: e.t, host: e.host, n: 0 };
+      const size = q.every * HOUR;
+      const t = sqlTime(Math.floor(parseSqlTime(e.t) / size) * size);
+      const key = `${t}\0${e.host}`;
+      const cur = acc.get(key) ?? { t, host: e.host, n: 0 };
       cur.n += e.n;
       acc.set(key, cur);
     }

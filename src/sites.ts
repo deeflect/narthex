@@ -26,6 +26,12 @@ export interface Site {
   publicOnly?: boolean;
   /** Paths behind Cloudflare Access or a WAF rule. Narthex reads pages straight from the origin, past both. */
   privatePaths?: string[];
+  /** Matched against the lowercased routed path when a plain prefix would cover too much. */
+  privateRegex?: RegExp;
+  /** Answer HEAD for deep Markdown twins at /.well-known/narthex-head/, for a bound client that only handles GET. */
+  headBridge?: boolean;
+  /** Redirect /sitemap.xml to `sitemap`. */
+  redirectSitemap?: boolean;
   autoLlmsTxt?: boolean;
   entityGroup?: 'example';
   indexNowKey?: string;
@@ -40,6 +46,8 @@ export interface Site {
   llmsTxt: boolean;
   llmsFullTxt?: string | false;
   apiCatalog?: CatalogLink[];
+  /** Example question for the service catalog's ARD entry. */
+  apiCatalogQuery?: string;
   openapi?: boolean;
   mcp?: ServerCard;
   skills?: Skill[];
@@ -91,7 +99,11 @@ const overrides: Record<string, Partial<Site>> = {
   },
 };
 
-export const hosts = Object.keys(overrides);
+export const hosts = [
+  'example.com',
+  'docs.example.com',
+  'minimal.example.com',
+];
 
 const sites = new Map(
   hosts.map((host) => [

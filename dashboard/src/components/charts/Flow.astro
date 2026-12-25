@@ -26,7 +26,6 @@ const middle = height / 2;
 const lane = (i: number, k: number) => middle - 2.5 + (i - (k - 1) / 2) * 18;
 const row = (i: number, k: number) => middle + (i - (k - 1) / 2) * step + 0.5;
 const lines = (k: number) => Array.from({ length: k }, (_, i) => ({ y: row(i, k), g: lane(i, k) }));
-const pick = (name: string) => `${links.overview}?${new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(query)), agent: name })}`;
 const faded = (name: string) => agent !== undefined && name !== agent;
 ---
 
@@ -35,9 +34,9 @@ const faded = (name: string) => agent !== undefined && name !== agent;
     <ul class="side">
       {left.top.map(({ name, n }) => (
         <li>
-          <a class:list={["row", { faded: faded(name), picked: name === agent }]} href={pick(name)}>
+          <a class:list={["row", { faded: faded(name), picked: name === agent }]} href={links.agent(name, query)}>
             <AgentMark name={name} />
-            <span>{name}</span>
+            <span title={name}>{name}</span>
             <span class="mono">{count(n)}</span>
           </a>
         </li>
@@ -114,6 +113,7 @@ const faded = (name: string) => agent !== undefined && name !== agent;
     display: flex;
     flex-direction: column;
     justify-content: center;
+    min-width: 0;
   }
   .side li {
     height: var(--step);
@@ -129,9 +129,13 @@ const faded = (name: string) => agent !== undefined && name !== agent;
   }
   .row .mono {
     margin-left: auto;
+    flex-shrink: 0;
   }
   .row > span:not(.mono, .gap) {
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
   }
   .gap {
     width: 18px;

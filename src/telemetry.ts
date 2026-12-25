@@ -54,6 +54,10 @@ const bots = [
 const verifiedAiCategories = new Set(['AI Crawler', 'AI Search', 'AI Assistant']);
 const validSigHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const boundaryBots = new Set(['Codex', 'OpenCode', 'Cursor']);
+const matchers = bots.map((bot) => {
+  const key = bot.toLowerCase();
+  return { bot, key, pattern: boundaryBots.has(bot) && new RegExp(`(?:^|[\\s(])${key}(?:[/_\\s;)]|$)`) };
+});
 function sigAgentHost(header?: string | null) {
   const raw = header?.match(/https:\/\/[^"'\s,;]+/i)?.[0];
   if (!raw) return null;
@@ -72,12 +76,8 @@ export function botFamily(ua = '', meta?: Pick<RequestMeta, 'sigAgent' | 'verifi
     .replace(/claude[ -]code/g, 'claudecode')
     .replace(/(?:^|[\s(])codex(?:[-_]mcp[-_]client|[-_]cli[-_]rs|\/)/g, (m) => (m[0] === 'c' ? 'codex/' : m[0] + 'codex/'))
     .replace(/grok-(?:pulse|deepsearch)|xai-searchbot/g, 'grokbot');
-  const matched = bots.find((bot) => {
-    const key = bot.toLowerCase();
-    if (boundaryBots.has(bot)) return new RegExp(`(?:^|[\\s(])${key}(?:[/_\\s;)]|$)`).test(normalized);
-    return normalized.includes(key);
-  });
-  if (matched) return matched;
+  const matched = matchers.find(({ key, pattern }) => (pattern ? pattern.test(normalized) : normalized.includes(key)));
+  if (matched) return matched.bot;
   // Only trust Signature-Agent / verifiedBotCategory when Cloudflare's edge classified the request as a verified AI bot.
   if (meta?.verifiedBot && verifiedAiCategories.has(meta.verifiedBot)) {
     const host = sigAgentHost(meta.sigAgent);
@@ -94,6 +94,7 @@ const engines = [
   'you.com',
   'phind.com',
 ];
+export { bots, engines };
 export function referral(url: URL, referer?: string | null) {
   for (const source of [referer, url.searchParams.get('utm_source')]) {
     if (!source) continue;
@@ -169,16 +170,33 @@ interface Sitemaps {
   waitUntil(work: Promise<unknown>): void;
 }
 const bare = (path: string) => path.replace(/\/+$/, '');
-const listed = new Map<string, { until: number; paths: Promise<Map<string, string>> }>();
+const listed = new Map<string, { until: number; paths: Map<string, string> }>();
 /** Paths the site already publishes in its sitemap, from the latest IndexNow snapshot. */
-function publicPaths({ store, host }: Sitemaps) {
+async function publicPaths({ store, host }: Sitemaps) {
   const hit = listed.get(host);
   if (hit && hit.until > Date.now()) return hit.paths;
-  const paths = store
-    .get<{ pages?: Record<string, string> }>('v1:' + host, 'json')
-    .then((state) => new Map(Object.keys(state?.pages ?? {}).map((href) => new URL(href).pathname).map((p) => [bare(p), p])))
-    .catch(() => new Map<string, string>());
-  listed.set(host, { until: Date.now() + 3_600_000, paths });
+  const paths = new Map<string, string>();
+  let state: { pages?: Record<string, string> } | null = null;
+  try {
+    state = await store.get<{ pages?: Record<string, string> }>('v1:' + host, 'json');
+  } catch {
+    /* Counted without a name, and read again soon. */
+  }
+  for (const href of Object.keys(state?.pages ?? {})) {
+    try {
+      const path = new URL(href).pathname;
+      paths.set(bare(path), path);
+    } catch {
+      /* One bad entry must not hide the rest. */
+    }
+  }
+  // Keep only settled values here: Workers forbid awaiting another request's pending I/O.
+  const now = Date.now();
+  for (const [key, entry] of listed) if (entry.until <= now) listed.delete(key);
+  listed.delete(host);
+  if (listed.size >= 64) listed.delete(listed.keys().next().value!);
+  // An empty read may only mean the snapshot has not reached this location yet.
+  listed.set(host, { until: now + (paths.size ? 3_600_000 : 60_000), paths });
   return paths;
 }
 export function visit(

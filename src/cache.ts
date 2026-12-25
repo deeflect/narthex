@@ -26,9 +26,9 @@ export class Lru<T> {
     this.entries.set(key, entry);
     return entry.value;
   }
-  set(key: string, value: T, payload: string, ttl: number) {
+  set(key: string, value: T, payload: string | number, ttl: number) {
     this.remove(key);
-    const bytes = encoder.encode(key).length + encoder.encode(payload).length + 128;
+    const bytes = encoder.encode(key).length + (typeof payload === 'number' ? payload : encoder.encode(payload).length) + 128;
     if (bytes > this.maxBytes) return;
     while (this.entries.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value;

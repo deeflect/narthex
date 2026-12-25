@@ -13,7 +13,9 @@ const enter = (r: { token: string } | { error: ErrorCode }) =>
 async function read(request: Request) {
   if (!request.headers.get("Content-Type")?.startsWith("application/json")) return null;
   try {
-    const data: unknown = JSON.parse((await limitedText(request, 65_536)) || "{}");
+    const raw = await limitedText(request, 65_536);
+    if (raw === null) return null;
+    const data: unknown = JSON.parse(raw || "{}");
     return data && typeof data === "object" ? (data as Record<string, unknown>) : null;
   } catch {
     return null;

@@ -8,7 +8,7 @@ description: Deploy Narthex on Cloudflare Workers and connect a domain for live 
 Prebuilt `src/wasm/html2md_wasm.wasm` is bundled in `deeflect/narthex`. Skip Rust unless editing `crates/html2md-wasm`.
 
 1. `git clone https://github.com/deeflect/narthex && cd narthex && npm ci`
-2. `npm run init -- --domain <domain> --name "<Site Name>" --zone-route` (omit `--zone-route` for Service Binding via `client/agent-edge.ts`; add `--auto-llms` if the site lacks `/llms.txt`; pass paths behind Cloudflare Access or a WAF rule as `--private /internal,/staff`, because Narthex reads pages past both).
+2. `cp wrangler.example.jsonc wrangler.jsonc && npm run init -- --domain <domain> --name "<Site Name>" --zone-route` (omit `--zone-route` for Service Binding via `client/agent-edge.ts`; add `--auto-llms` if the site lacks `/llms.txt`).
 3. `npm test`
-4. `cf auth login && cf deploy`
+4. `npx wrangler deploy`
 5. `npm run verify:fleet -- --domains <domain> --scan`
